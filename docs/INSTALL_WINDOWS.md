@@ -7,7 +7,7 @@ cd AutoDev-GPT
 .\devpilot.cmd build
 ```
 
-Until the platform work is merged into `main`, clone its branch: `git clone --branch feature/evaluation-upgrade https://github.com/Prudhvisunku14/AutoDev-GPT.git`.
+Everything is on `main`, the only branch.
 A clone holds no key, database or approval from anyone else's computer: `setup.cmd` downloads and verifies OpenCode, builds and audits the
 Docker runtime image, and stores *your* key encrypted for *your* Windows account (verified from a fresh clone on 2026-11-05).
 

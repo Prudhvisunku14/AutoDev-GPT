@@ -3,7 +3,7 @@
 **GPT-orchestrated software development with OpenCode, isolated Docker execution, verification-guided delivery and bounded recovery.**
 
 **Repository:** https://github.com/Prudhvisunku14/AutoDev-GPT  
-**Documented branch:** [`feature/evaluation-upgrade`](https://github.com/Prudhvisunku14/AutoDev-GPT/tree/feature/evaluation-upgrade)  
+**Branch:** `main`, the only branch  
 **Documentation checked against the source:** 6 November 2026
 
 DevPilot AI turns a plain-language request into a tested, packaged application. A GPT model analyses the request, plans the work and calls tools; **OpenCode** writes the code inside a locked-down container; separate **Docker** sandboxes run the tests; and the **FastAPI** backend decides, in code, what may run, what it may spend and whether the result can be delivered. Everything is driven from a Windows command line (`devpilot.cmd`) or a React dashboard.
@@ -59,7 +59,7 @@ Example requests:
 
 ## 2. Capabilities and verification status
 
-Each capability is labelled with the strongest evidence recorded for it in [docs/PROGRESS.md](docs/PROGRESS.md) and [docs/FEATURE_STATUS.md](docs/FEATURE_STATUS.md):
+Each capability is labelled with the strongest evidence recorded for it in [docs/PROGRESS.md](docs/PROGRESS.md):
 
 - **Live-tested:** ran against the real service, model or containers, with the result recorded.
 - **Offline-tested:** covered by automated tests with fakes (scripted GPT, in-process GitHub, Drive, OpenAI and n8n); runs in CI.
@@ -480,7 +480,7 @@ n8n handles signed, opt-in automation: GPT can trigger an allowed workflow (`con
 ```mermaid
 flowchart TD
     A["Install Python 3.12, Git and Docker Desktop with WSL2"] --> B["Start Docker Desktop"]
-    B --> C["git clone --branch feature/evaluation-upgrade"]
+    B --> C["git clone"]
     C --> D["Run setup.cmd"]
     D --> E["Checks Python 3.12 and Docker, creates .venv, installs requirements.lock"]
     E --> F["devpilot setup: hidden OpenAI key, model and prices"]
@@ -514,7 +514,7 @@ flowchart TD
 ### 12.4 Clone and set up
 
 ```powershell
-git clone --branch feature/evaluation-upgrade https://github.com/Prudhvisunku14/AutoDev-GPT.git
+git clone https://github.com/Prudhvisunku14/AutoDev-GPT.git
 cd AutoDev-GPT
 .\setup.cmd
 .\devpilot.cmd doctor
@@ -768,7 +768,7 @@ AutoDev-GPT/
 └── devpilot.cmd                 CLI launcher
 ```
 
-The full tree, entry points and where integrations, security controls, tests and configuration live: [docs/PROJECT_STRUCTURE.md](docs/PROJECT_STRUCTURE.md).
+The authoritative list of files is `git ls-files`; package by package responsibilities are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §11.
 
 ---
 
@@ -794,12 +794,10 @@ The full tree, entry points and where integrations, security controls, tests and
 
 | Topic | Document |
 |---|---|
-| Repository structure | [docs/PROJECT_STRUCTURE.md](docs/PROJECT_STRUCTURE.md) |
-| This guide, docs-folder copy | [docs/auto_dev_gpt_complete.md](docs/auto_dev_gpt_complete.md) |
 | Windows installation | [docs/INSTALL_WINDOWS.md](docs/INSTALL_WINDOWS.md) |
 | Architecture | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | Security design | [docs/SECURITY.md](docs/SECURITY.md) |
-| Progress and evidence | [docs/PROGRESS.md](docs/PROGRESS.md), [docs/FEATURE_STATUS.md](docs/FEATURE_STATUS.md) |
+| Progress and evidence | [docs/PROGRESS.md](docs/PROGRESS.md) |
 | Live test plan | [docs/LIVE_TEST_PLAN.md](docs/LIVE_TEST_PLAN.md) |
 | Websites and repositories | [docs/WEBSITES_AND_REPOSITORIES.md](docs/WEBSITES_AND_REPOSITORIES.md) |
 | Adding a stack | [docs/ADDING_A_STACK.md](docs/ADDING_A_STACK.md) |

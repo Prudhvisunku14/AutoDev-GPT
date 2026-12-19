@@ -43,7 +43,7 @@ Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Security: [docs/SECURITY.m
 - **Session setup (every new terminal):** from the repo root, run `. .\scripts\dev-env.ps1`. It points TEMP, TMP and the pip cache at `D:\DevPilotCache`, refuses pip installs outside a venv, and sets `$env:DEVPILOT_PYTHON` to the venv interpreter. It changes nothing outside the session.
 - **Tests:** `cd backend; & $env:DEVPILOT_PYTHON -m pytest` (add `--cov=app` for coverage).
 - **Installed as of 2026-10-29:**
-  - Git 2.49.0 at `D:\Git\cmd\git.exe`. Global `user.name` and `user.email` are set. The repo is on branch `main`. Commits are local only; nothing is ever pushed without the user's approval. Commit history is recorded in `docs/PROGRESS.md`.
+  - Git 2.49.0 at `D:\Git\cmd\git.exe`. Global `user.name` and `user.email` are set. The repo has one branch, `main`. Commits are local only; nothing is ever pushed without the user's approval. Commit history is recorded in `docs/PROGRESS.md`.
   - Node.js v24.14.1 and npm 11.11.0 at `D:\DOWNLOAND_NEW_D\`.
 - **Not installed as of 2026-10-29:** Docker Desktop, WSL2 and OpenCode. Check before relying on any of them:
   - Phase 3 and later need Docker Desktop with WSL2, with its data on D:.

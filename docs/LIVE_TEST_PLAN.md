@@ -4,11 +4,11 @@
 
 The plan goes from free to paid, and from local to external. **Stop rule:** after any unexpected result, stop, record it, and diagnose offline before the next paid step.
 
-Current feature status: [FEATURE_STATUS.md](FEATURE_STATUS.md).
+Current feature status: README §2 and [PROGRESS.md](PROGRESS.md).
 
 ## Stage 0: preparation (free; nothing is contacted)
 
-1. **Check out the branch.** Everything below runs from `D:\DOWNLOAND_NEW_D\AI\AI`, branch `feature/general-purpose-platform`.
+1. **Check out the branch.** Everything below runs from `D:\DOWNLOAND_NEW_D\AI\AI`, branch `main`.
 2. **Ports.** The old copy in `C:\Users\prudh\AutoDev-GPT` still runs on 8000 and 5173. Either stop it, or use 8001 and 5174 as below.
    - In `.env`: `DEVPILOT_PORT=8001` and `DASHBOARD_URL=http://localhost:5174`.
    - Every OAuth callback below must then use port 8001.
@@ -122,7 +122,7 @@ Open the one-time sign-in link it prints. The server enforces $0.50 per run and 
 2. **Configure `.env`:** `DRIVE_SOURCE=google`, `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_OAUTH_REDIRECT_URI`, `RAG_EMBEDDER=openai`, `OPENAI_EMBEDDING_PRICE_PER_MTOK`, and `RAG_EMBEDDING_MAX_USD=0.05`.
 3. **Approve building `document-parser`.** Without it, every PDF and DOCX is refused.
 4. **Prepare documents.** Put two or three non-sensitive documents in a test folder.
-5. **Do not restart the backend between consent and asking.** Drive consent is kept in memory for now (FEATURE_STATUS.md, item 1).
+5. **Do not restart the backend between consent and asking.** Drive consent is kept in memory for now (see PROGRESS.md).
 
 ### F. Google Drive-backed RAG application
 
@@ -139,4 +139,4 @@ Open the one-time sign-in link it prints. The server enforces $0.50 per run and 
 
 1. Compare DevPilot's recorded cost with OpenAI's usage page.
 2. Add a dated entry to `docs/PROGRESS.md` with the record above.
-3. Only then move a feature to "tested live" in FEATURE_STATUS.md.
+3. Only then move a feature to "live-tested" in README §2.
