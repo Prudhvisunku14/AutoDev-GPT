@@ -39,7 +39,7 @@ def get_budget(request: Request, session: SessionDep) -> BudgetOut:
         cost_known=s.cost_known,
         run_limit_usd=limit,
         coding_attempt_limit_usd=s.gateway_max_usd_per_task,
-        model=s.openai_model,
+        model="tiered routing (config/models.yaml)" if s.llm_routing == "tiered" else s.openai_model,
         price_input_per_mtok=s.openai_price_input_per_mtok,
         price_output_per_mtok=s.openai_price_output_per_mtok,
         max_turns=s.max_turns,

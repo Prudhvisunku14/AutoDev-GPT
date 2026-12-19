@@ -302,6 +302,9 @@ def how_to_run(report: dict[str, Any], files: list[str]) -> str:
     project = (report.get("project") or {}).get("name") or "This project"
     if (report.get("project") or {}).get("stack") == "static-html":
         return _how_to_run_site(project, report, files)
+    stack = str((report.get("project") or {}).get("stack") or "")
+    if stack in _RUN_COMMANDS:
+        return _how_to_run_stack(project, _RUN_COMMANDS[stack], files)
     tests = [f for f in files if re.search(r"(^|/)test[^/]*\.py$", f)]
     mains = [f for f in files if f.endswith(".py") and f not in tests]
     lines = [
@@ -313,6 +316,25 @@ def how_to_run(report: dict[str, Any], files: list[str]) -> str:
     if mains:
         lines += ["Python files:", *[f"    {f}" for f in mains[:12]], "", "Open the README here (if there is one) for how to use it."]
     return "\n".join(lines) + "\n"
+
+
+_PYTHON_COMMANDS = ("Python 3.12", ["py -3.12 -m venv .venv", r".venv\Scripts\python -m pip install -r requirements.txt"], r".venv\Scripts\python -m pytest")
+_NODE_COMMANDS = ("Node.js 24 or later", ["npm install"], "npm test")
+# What each stack needs, how to set it up, and how to run its tests. The project's own README says how to use it.
+_RUN_COMMANDS: dict[str, tuple[str, list[str], str]] = {
+    **dict.fromkeys(("python-app", "python-fastapi", "python-ml", "python-dl", "python-rag"), _PYTHON_COMMANDS),
+    **dict.fromkeys(("node-app", "next-app", "react-vite"), _NODE_COMMANDS),
+    "cpp-cmake": ("CMake 3.25 or later and a C++20 compiler", ["cmake -S . -B build", "cmake --build build --config Release"], "ctest --test-dir build -C Release --output-on-failure"),
+}
+
+
+def _how_to_run_stack(project: str, commands: tuple[str, list[str], str], files: list[str]) -> str:
+    needs, setup, test = commands
+    lines = [f"{project}", "=" * len(project), "", "Generated and tested by DevPilot AI (see devpilot-verification/ for the report, and MANIFEST.txt for what is in this archive).", "", f"Requirements: {needs}.", "",
+             "Set up:", *[f"    {line}" for line in setup], ""]  # fmt: skip
+    if ".env.example" in files:
+        lines += ["Settings:", "    copy .env.example .env      then fill in the values it lists", ""]
+    return "\n".join([*lines, "Run the tests:", f"    {test}", "", "README.md says how to use it." if "README.md" in files else ""]).rstrip("\n") + "\n"
 
 
 def _how_to_run_site(project: str, report: dict[str, Any], files: list[str]) -> str:
@@ -486,6 +508,8 @@ def summarise(result: BuildResult, io: IO) -> None:
 
 def open_engine(paths: Paths, config: UserConfig, cap: float, io: IO) -> Any:
     """The engine this installation is configured for, after its local checks. Raises EngineRefused before anything is spent."""
+    load_web_approval(paths, io)  # a resumed build needs the runtimes that verify it, as a new one does
+    stackruntime.load_approvals(paths, io.say)
     if config.tiered:
         from app.cli.tiered import TieredEngine
 

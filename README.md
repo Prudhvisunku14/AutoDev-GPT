@@ -6,7 +6,7 @@
 **Branch:** `main`, the only branch  
 **Documentation checked against the source:** 6 November 2026
 
-DevPilot AI turns a plain-language request into a tested, packaged application. A GPT model analyses the request, plans the work and calls tools; **OpenCode** writes the code inside a locked-down container; separate **Docker** sandboxes run the tests; and the **FastAPI** backend decides, in code, what may run, what it may spend and whether the result can be delivered. Everything is driven from a Windows command line (`devpilot.cmd`) or a React dashboard.
+DevPilot AI turns a plain-language request into a tested, packaged application. A model analyses the request, plans the work and calls tools; **OpenCode** in a locked-down container, or a **routed OpenAI or Gemini model**, writes the code; separate **Docker** sandboxes run the tests; and the **FastAPI** backend decides, in code, what may run, what it may spend and whether the result can be delivered. Everything is driven from a Windows command line (`devpilot.cmd`) or a React dashboard.
 
 ## Contents
 
@@ -68,6 +68,12 @@ Each capability is labelled with the strongest evidence recorded for it in [docs
 
 | Capability | Status | How to use it |
 |---|---|---|
+| Tiered model routing over OpenAI and Gemini, with a spending cap checked before every request ([details](docs/MODEL_ROUTING.md)) | **Offline-tested**; no real Gemini or OpenAI request was made | `devpilot.cmd setup --gemini-key` |
+| A build with a Gemini key alone: plan, code, container tests, repair, ZIP, git push | Run end to end in real containers with **scripted model answers** (2026-12-20) | `devpilot.cmd build "..."` |
+| Resuming paused, crashed and limit-stopped runs | **Offline-tested** | `devpilot.cmd resume`, dashboard |
+| Runtimes for Python apps, FastAPI, machine learning, RAG, Node.js, Next.js, React components and C++ | Judged working and broken projects correctly in real containers built from the pinned packages (2026-12-20); each computer self-tests its own image | `devpilot.cmd setup --stack <stack>` |
+| PyTorch runtime | **Opt-in**; its image has not been built yet | `devpilot.cmd setup --stack python-dl` |
+| Git push of a verified build to `main` or a pull request | **Offline-tested** against real git repositories on disk | `devpilot.cmd publish --repo owner/name` |
 | GPT requirement analysis and planning through strict function calls and code gates | **Live-tested** (real model: analysis 2026-10-29; a 32-requirement, 9-task plan 2026-11-03) | `devpilot.cmd build`, dashboard |
 | Docker sandbox isolation: no network, timeout kill, memory limit | **Live-tested** (real containers, 2026-10-30) | Every build |
 | OpenCode in real containers behind DevPilot's API filter and model gateway | **Live-tested** with a scripted model (2026-11-01) | Every build |
@@ -615,8 +621,27 @@ Only the exact phrase starts a paid build. For scripted use, `--approve-spend 0.
 .\devpilot.cmd verify-site https://github.com/OWNER/REPOSITORY
 .\devpilot.cmd verify-site C:\path\to\site  # a folder is checked through a disposable copy
 
+# More kinds of application: once each, built and self-tested in Docker (docs/ADDING_A_STACK.md)
+.\devpilot.cmd setup --stack python-app --stack python-ml --stack node-app --stack next-app
+.\devpilot.cmd build "A REST API with Express and TypeScript for invoices, with tests"
+.\devpilot.cmd build "A LightGBM churn model with a training script and a notebook"
+
+# Gemini and tiered model routing (docs/MODEL_ROUTING.md)
+.\devpilot.cmd setup --gemini-key           # typed hidden; the free tier is enough, and OpenCode is not needed
+
+# Continue a build that paused, crashed or reached its limit
+.\devpilot.cmd runs
+.\devpilot.cmd resume                       # the latest one; or: resume <first characters of its ID> --max-usd 1.00
+
+# Push the latest verified build to GitHub: shows every file and asks first
+.\devpilot.cmd publish --repo OWNER/NAME               # to main
+.\devpilot.cmd publish --repo OWNER/NAME --create      # make the repository first (private)
+.\devpilot.cmd publish --repo OWNER/NAME --pr          # to a new branch, with a pull request
+.\devpilot.cmd publish --repo git@github.com:OWNER/NAME.git   # over SSH
+
 # Keys
 .\devpilot.cmd forget-key
+.\devpilot.cmd forget-gemini-key
 .\devpilot.cmd forget-github-token
 ```
 
@@ -797,6 +822,8 @@ The authoritative list of files is `git ls-files`; package by package responsibi
 | Windows installation | [docs/INSTALL_WINDOWS.md](docs/INSTALL_WINDOWS.md) |
 | Architecture | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | Security design | [docs/SECURITY.md](docs/SECURITY.md) |
+| Model routing, budgets and resuming | [docs/MODEL_ROUTING.md](docs/MODEL_ROUTING.md) |
+| Kinds of application, and adding one | [docs/ADDING_A_STACK.md](docs/ADDING_A_STACK.md) |
 | Progress and evidence | [docs/PROGRESS.md](docs/PROGRESS.md) |
 | Live test plan | [docs/LIVE_TEST_PLAN.md](docs/LIVE_TEST_PLAN.md) |
 | Websites and repositories | [docs/WEBSITES_AND_REPOSITORIES.md](docs/WEBSITES_AND_REPOSITORIES.md) |

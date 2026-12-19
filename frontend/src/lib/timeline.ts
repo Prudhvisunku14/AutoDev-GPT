@@ -155,8 +155,18 @@ function describe(event: RunEvent): Omit<TimelineItem, "key" | "ts"> | null {
       return { kind: "info", title: `Waiting for approval: ${text(p.tool, "a decision")}`, tone: "warn" };
     case "approval.decided":
       return { kind: "info", title: `Approval ${text(p.decision ?? p.status, "decided")}`, tone: "neutral" };
+    case "coding.model_call":
+      return { kind: "tool", title: `${text(p.model, "A model")} wrote code (tier ${text(p.tier)})`, detail: `${count(p.output_tokens)} tokens written`, tone: "neutral" };
+    case "llm.retry":
+      return { kind: "info", title: "The model could not be reached; trying again", detail: text(p.message) || undefined, tone: "warn" };
+    case "llm.cut_off":
+      return { kind: "info", title: "The model's answer was cut off; asking again with more room", tone: "warn" };
+    case "project.scaffolded":
+      return { kind: "milestone", title: `Project template added: ${count(p.files)} files`, tone: "good" };
+    case "run.reopened":
+      return { kind: "state", title: "Reopened after its limit was raised", tone: "neutral" };
     case "llm.error":
-      return { kind: "error", title: `OpenAI error (${text(p.kind)})`, detail: text(p.message) || undefined, tone: "bad" };
+      return { kind: "error", title: `Model error (${text(p.kind)})`, detail: text(p.message) || undefined, tone: "bad" };
     case "llm.stopped":
       return { kind: "info", title: "Stopped on purpose before another model request", detail: text(p.message) || undefined, tone: "warn" };
     case "run.paused":

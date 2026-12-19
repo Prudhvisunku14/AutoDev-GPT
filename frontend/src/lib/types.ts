@@ -51,6 +51,8 @@ export interface Run {
   pause_reason: string | null;
   status_detail: string | null;
   acceptance_sha256?: string | null;
+  cached_tokens?: number;
+  stopped_from?: RunState | null; // a limit stopped it: it can be started again once the limit is raised
 }
 
 export interface RunEvent {

@@ -195,3 +195,22 @@ def test_a_limit_already_spent_is_refused_before_anything_starts(tmp_path: Path)
     assert resume.resume_command(where, UserConfig(), wanted=run, max_usd=0.3, approve_spend=0.3, output=None, io=io, engine=None) == 2
     assert "--max-usd" in io.text
     assert mvp  # the scripted calculator these runs build
+
+
+def test_resuming_loads_the_runtimes_that_verify_the_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without them a resumed Node.js or machine-learning build would be stopped as impossible to verify."""
+    from app.cli import build, stackruntime
+
+    loaded: list[Any] = []
+    monkeypatch.setattr(stackruntime, "load_approvals", lambda paths, say=None, **_kw: loaded.append(paths) or [])
+    where = make_paths(tmp_path / "home")
+    build.open_engine(where, UserConfig(routing="tiered"), 0.1, ScriptedIO())
+    assert loaded == [where]
+
+
+@pytest.mark.parametrize(("stack", "words"), [("node-app", "npm test"), ("python-ml", "-m pytest"), ("cpp-cmake", "ctest"), ("python-cli", "unittest")])
+def test_the_how_to_run_file_fits_the_stack(stack: str, words: str) -> None:
+    from app.cli.build import how_to_run
+
+    text = how_to_run({"project": {"name": "P", "stack": stack}}, ["README.md", ".env.example", "main.py"])
+    assert words in text and (stack == "python-cli" or "unittest" not in text)

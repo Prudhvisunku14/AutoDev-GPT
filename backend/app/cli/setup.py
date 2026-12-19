@@ -178,7 +178,7 @@ def setup_extras(paths: Paths, *, web_runtime: bool, github: bool, rebuild: bool
             io.say(f"Setup stopped: a token is typed hidden in a terminal; otherwise set the {github_token.ENV_VARS[0]} environment variable.")
             return 1
         io.say("A GitHub token lets DevPilot read your private repositories. Use a fine-grained token with access to only the repositories")
-        io.say("you will build from, and the permission Contents: Read-only. It is stored encrypted for your Windows account and sent only")
+        io.say("you will build from. Contents: Read-only is enough to start from a repository; to use `devpilot publish`, choose Contents and Pull requests: Read and write. It is stored encrypted for your Windows account and sent only")
         io.say("to api.github.com. Create one at https://github.com/settings/personal-access-tokens/new")
         token = ask_secret("GitHub token (input is hidden): ").strip()
         try:

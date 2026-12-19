@@ -152,3 +152,23 @@ describe("Run details", () => {
     expect(await screen.findByText("Run not found")).toBeInTheDocument();
   });
 });
+
+describe("Resuming and telemetry", () => {
+  it("offers to resume a run that a limit stopped, and no cancel for it", async () => {
+    const run = makeRun({ state: "STOPPED_BY_POLICY", outcome: "budget_limit", stopped_from: "IMPLEMENTING", ended_at: "2026-11-04T10:00:00Z" });
+    renderApp({ api: backend(run, plannedEvents(), null), route: `/runs/${run.id}` });
+    expect(await screen.findByRole("button", { name: "Resume build" })).toBeInTheDocument();
+    expect(screen.getByText(/Its plan and code are kept/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel run" })).not.toBeInTheDocument();
+  });
+
+  it("shows which models answered and what they cost", async () => {
+    const run = makeRun({ state: "IMPLEMENTING" });
+    const events = [...plannedEvents(), ev("coding.model_call", { provider: "gemini", model: "gemini-3.8-flash", tier: 2, input_tokens: 2000, cached_input_tokens: 500, output_tokens: 400, cost_usd: 0.006 }, 70)];
+    renderApp({ api: backend(run, events, null), route: `/runs/${run.id}` });
+    const table = await screen.findByRole("region", { name: "Models used" });
+    expect(table).toHaveTextContent("gemini gemini-3.8-flash");
+    expect(table).toHaveTextContent("$0.0060");
+    expect(table).toHaveTextContent("25% of the input came from a prompt cache");
+  });
+});

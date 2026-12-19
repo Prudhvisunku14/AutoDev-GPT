@@ -8,7 +8,8 @@ Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Security: [docs/SECURITY.m
 
 ## Non-negotiable architecture rules
 
-- **At runtime, GPT (OpenAI Responses API with function calling) is the only orchestrator.**
+- **At runtime, the orchestrator is an OpenAI or Gemini model with function calling**, behind `LLMClient`: one OpenAI model (`LLM_ROUTING=single`) or the tiered router (`app/llm/`, `docs/MODEL_ROUTING.md`). "GPT" in the code and documents means whichever model the router chose. (Changed on 2026-12-20 at the user's request; before that, GPT only.)
+- Model IDs and prices live in `config/models.yaml`. The router must never send a request whose worst case could pass the run's budget.
 - Claude Code builds DevPilot. DevPilot must **never** call Claude or the Anthropic API. Do not add `anthropic` (or similar) dependencies to the delivered app.
 - **GPT decides, code governs.** The three innovations live in code and are measurable:
   - adaptive tool selection: `backend/app/selection/`

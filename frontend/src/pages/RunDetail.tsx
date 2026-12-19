@@ -4,6 +4,7 @@ import { Link, useLocation, useParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { ApprovalPanel } from "../components/ApprovalPanel";
 import { ActivityPanel } from "../components/ActivityPanel";
+import { ModelUsage } from "../components/ModelUsage";
 import { DeliveryCard } from "../components/DeliveryCard";
 import { GitHubPublishCard } from "../components/GitHubPublishCard";
 import { FileBrowser } from "../components/FileBrowser";
@@ -149,7 +150,7 @@ export function RunDetail() {
   }
 
   const canCancel = !TERMINAL_STATES.has(r.state);
-  const canOfferStart = canCancel && r.state !== "AWAITING_APPROVAL" && (r.state === "CREATED" || !!r.pause_reason);
+  const canOfferStart = (canCancel && r.state !== "AWAITING_APPROVAL" && (r.state === "CREATED" || !!r.pause_reason)) || !!r.stopped_from;
 
   return (
     <div className="mx-auto max-w-6xl pt-6">
@@ -170,16 +171,19 @@ export function RunDetail() {
       </Notice>
       {routeState.startError && <Notice tone="error" title="The run was created but did not start">{routeState.startError}</Notice>}
       {actionError && !startApproval && <Notice tone="error" title="Run action failed">{actionError}</Notice>}
-      {canCancel && (
+      {r.stopped_from && <p className="mt-3 text-sm text-muted">Its plan and code are kept. Raise the limit in the backend's settings, restart it, and resume here.</p>}
+      {(canCancel || canOfferStart) && (
         <div className="mt-4 flex flex-wrap gap-2">
           {canOfferStart && (
             <button type="button" onClick={() => { setSpendApproved(false); setActionError(null); setStartApproval(true); }} disabled={busy} className="rounded-xl bg-violet-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
               {r.state === "CREATED" ? "Start build" : "Resume build"}
             </button>
           )}
-          <button type="button" onClick={() => void cancel()} disabled={busy} className="rounded-xl border border-line px-4 py-2 text-sm font-medium disabled:opacity-50">
-            {busy ? "Working…" : "Cancel run"}
-          </button>
+          {canCancel && (
+            <button type="button" onClick={() => void cancel()} disabled={busy} className="rounded-xl border border-line px-4 py-2 text-sm font-medium disabled:opacity-50">
+              {busy ? "Working…" : "Cancel run"}
+            </button>
+          )}
         </div>
       )}
       {startApproval && (
@@ -214,6 +218,7 @@ export function RunDetail() {
             <p className="mt-2 text-[15px] leading-relaxed whitespace-pre-wrap">{project.data?.requirement_text ?? "…"}</p>
           </section>
           <ApprovalPanel runId={r.id} />
+          <ModelUsage events={events.data ?? []} />
 
           {(analysis.data || plan.data) && (
             <section className="rounded-2xl border border-line bg-white p-5 shadow-soft">

@@ -1558,3 +1558,26 @@ The package `DevPilot_Evaluation_Upgrade` was read in full before anything ran.
 - `GitHubPublishCard.test.tsx` (2).
 
 **Still not live:** no GitHub write, Google consent, n8n instance or paid build has run.
+
+### One branch, tiered routing, resumable runs, more stacks, git publishing (2026-12-20)
+
+Branches consolidated on `main`, at the user's request: `feature/evaluation-upgrade` was fast-forwarded into it, and the two older feature branches were already inside it.
+
+**Root causes fixed:**
+- A run a crashed backend left working had no `pause_reason`, so the dashboard showed it as running for ever and never offered Resume. Startup now pauses such runs.
+- The terminal cancelled every build that paused, and had no way to resume. `devpilot runs` and `devpilot resume` exist, and a pause is kept.
+- A run a limit stopped was final, and the next start deleted its code. It can be reopened once the limit is raised.
+- An expired `previous_response_id` ended a run as a bad request. The conversation is rebuilt from the database.
+- An answer cut off at the output cap was taken for a missing or malformed call, and asked for again until the run stopped.
+- The terminal allowed 12 turns and 12 tool calls, so a plan of more than seven tasks could never finish.
+- A one-component FastAPI plan never reached its verification recipe.
+- The React runtime's Dockerfile was a placeholder, and its runner let Vite write into a read-only image, so it could not have worked.
+- GPT was told static websites could not be built even when their verifier was approved.
+- Google (Gemini), AWS and other providers' keys were not recognised by the redactor, the ZIP or the publish checks.
+- Docker's UTF-8 output was decoded with the Windows code page.
+
+**Built:** `app/llm/` and `config/models.yaml`; `app/coding/model_writer.py`, `context.py`; `app/verification/static_checks.py`, `stack_fixtures.py`; seven stacks with templates and images; `app/cli/{resume,publish,stackruntime,tiered,gemini_key}.py`; `app/repos/{push_guard,git_push}.py`; the dashboard's model usage panel.
+
+**Evidence:** 4,443 backend tests and 131 dashboard tests passed offline. In real containers, eight runtimes judged every working and broken project correctly, and a whole build ran with scripted Gemini answers: rate limit, fallback, a type error caught by the compiler, repair, ZIP and git push. The container tests ran on Linux with **stand-in images**: the exact pinned packages and lockfiles of the new Dockerfiles on a local base, because Docker Hub could not be reached there.
+
+**Not verified:** no real OpenAI or Gemini request, no real GitHub push, no `docker build` of the new Dockerfiles, nothing on Windows, and the PyTorch image was not built. `devpilot setup --stack` self-tests each image on the computer that will use it.

@@ -38,7 +38,7 @@ def get_capabilities(request: Request) -> CapabilitiesOut:
     )
     prices = PartOut(
         ready=s.cost_known,
-        label=f"${s.openai_price_input_per_mtok} in / ${s.openai_price_output_per_mtok} out per 1M tokens" if s.cost_known else "Prices not set",
+        label="per model, from config/models.yaml" if s.llm_routing == "tiered" else f"${s.openai_price_input_per_mtok} in / ${s.openai_price_output_per_mtok} out per 1M tokens" if s.cost_known else "Prices not set",
         detail=None if s.cost_known else "OPENAI_PRICE_INPUT_PER_MTOK and OPENAI_PRICE_OUTPUT_PER_MTOK are not set, so no spending limit can be enforced",
         simulated=False,
     )
@@ -75,7 +75,7 @@ def _coding(selector: Any, problems: list[str]) -> PartOut:
             "The OpenCode coding engine is not connected to this backend, so a run would plan and then pause before writing code. Still needed: "
             + "; ".join(problems)
             if problems
-            else "The settings are complete, but this backend was started without the coding engine: start it with scripts/live_server.py"
+            else "The settings are complete, but this backend was started without the coding engine: start it with scripts/live_server.py, or set LLM_ROUTING=tiered and CODING_LIVE_APPROVED=true"
         )
         return PartOut(ready=False, label="No coding engine", detail=detail, simulated=False)
     options = tuple(getattr(selector, "options", ()))
