@@ -102,3 +102,13 @@ FIXTURES: dict[str, tuple[Fixture, ...]] = {
 _FASTAPI = {"requirements.txt": "fastapi\nhttpx\npytest\n", "main.py": "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get('/health')\ndef health() -> dict[str, bool]:\n    return {'ok': True}\n",
             "tests/test_api.py": "from fastapi.testclient import TestClient\n\nfrom main import app\n\n\ndef test_ac_001_health():\n    assert TestClient(app).get('/health').json() == {'ok': True}\n"}  # fmt: skip
 FIXTURES["python-fastapi"] = (Fixture("working service", _FASTAPI, True), Fixture("service with a failing test", {**_FASTAPI, "main.py": _FASTAPI["main.py"].replace("True}", "False}")}, False, "1 failed"))
+_REACT = {
+    "package.json": json.dumps({"name": "web", "private": True, "type": "module", "dependencies": {"react": "^19.3.1", "react-dom": "^19.3.1"}, "devDependencies": {"vite": "^8.4.4", "vitest": "^5.1.2", "typescript": "^7.1.2"}}),
+    "src/Counter.tsx": _NEXT["src/components/counter.tsx"].replace('"use client";\n', ""),
+    "src/Counter.test.tsx": _NEXT["src/components/counter.test.tsx"].replace("@/components/counter", "./Counter"),
+}  # fmt: skip
+FIXTURES["react-vite"] = (
+    Fixture("working component", _REACT, True),
+    Fixture("component with a failing test", {**_REACT, "src/Counter.test.tsx": _REACT["src/Counter.test.tsx"].replace("Count 1", "Count 2")}, False, "1 failed"),
+    Fixture("component that does not compile", {**_REACT, "src/Counter.tsx": "export function Counter( {\n"}, False, "no tests ran"),
+)

@@ -3,9 +3,6 @@
 //
 //     node /opt/verify/run-vitest.mjs /workspace/<component> [--acceptance]
 //
-// NOT DOCKER-TESTED: the image does not exist. The copy and every check below are tested offline with the host's Node
-// (backend/tests/unit/test_react_runner.py); Vitest itself has never run here.
-//
 // The workspace is read-only and holds no node_modules, and nothing is installed at test time. So the component's
 // approved files are copied into /tmp/app (the container's 64 MB tmpfs), the image's own node_modules is linked beside
 // them, and Vitest runs with DevPilot's fixed config (vitest.config.mjs), its cache in /tmp. Vitest's own output goes to
@@ -82,9 +79,9 @@ export function prepare(source, dest, limits = LIMITS) {
   return { copied, skipped, bytes };
 }
 
-/** Vitest's arguments: always DevPilot's config, the copy as the root, and the JSON report in /tmp. */
+/** Vitest's arguments: always DevPilot's config (loaded by Node itself: Vite's own loader writes beside it, and the image is read-only), the copy as the root, and the JSON report in /tmp. */
 export function vitestArgs() {
-  return [`${VERIFY}/node_modules/vitest/vitest.mjs`, "run", "--config", `${VERIFY}/vitest.config.mjs`, "--root", APP, "--reporter=json", `--outputFile=${REPORT}`];
+  return [`${VERIFY}/node_modules/vitest/vitest.mjs`, "run", "--config", `${VERIFY}/vitest.config.mjs`, "--configLoader", "native", "--root", APP, "--reporter=json", `--outputFile=${REPORT}`];
 }
 
 /** Vitest's environment: fixed values only. The mode chooses the config's test files; HOME and TMPDIR keep caches in /tmp. */

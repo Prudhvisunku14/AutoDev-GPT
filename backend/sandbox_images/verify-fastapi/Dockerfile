@@ -1,9 +1,8 @@
 # devpilot/verify-fastapi:1: the runtime of the fastapi-pytest recipe (app/verification/recipes.py).
-# SPECIFICATION ONLY: never built, never run. Building it downloads wheels and needs explicit approval.
+# Built and self-tested by `devpilot setup --stack python-fastapi`. Build context: this folder.
 #
-# Base: python:3.12-alpine, the image the sandbox already approves for python-cli. Pin it by image ID at approval.
-# PENDING validation (needs network): that every pinned wheel exists for musllinux/CPython 3.12, pydantic_core above
-# all. If not, the base becomes python:3.12-slim, pinned by image ID, and nothing else changes.
+# Every pinned package needs a musllinux wheel for CPython 3.12. If the build reports one missing, change the base to
+# python:3.12-slim; nothing else changes.
 FROM python:3.12-alpine
 
 ENV PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1

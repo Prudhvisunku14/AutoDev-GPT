@@ -138,7 +138,7 @@ def next_app() -> None:
     if not files(*(f".{k}.{e}" for k in ("test", "spec") for e in ("js", "jsx", "ts", "tsx"))):
         fail("tests", "no test file was found: name them *.test.tsx or *.test.ts and use vitest")
     shutil.copyfile("/opt/verify/vitest.config.mjs", WORK / "devpilot.vitest.config.mjs")
-    run("tests", [node_tool("vitest"), "run", "--config", "devpilot.vitest.config.mjs", "--reporter=default", "--reporter=junit", f"--outputFile.junit={JUNIT}"], env={**quiet, "NODE_ENV": "test"})
+    run("tests", [node_tool("vitest"), "run", "--config", "devpilot.vitest.config.mjs", "--configLoader", "native", "--reporter=default", "--reporter=junit", f"--outputFile.junit={JUNIT}"], env={**quiet, "NODE_ENV": "test"})
 
 
 def cpp() -> None:

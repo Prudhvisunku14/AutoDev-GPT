@@ -119,8 +119,10 @@ class SubprocessRunner:
             proc.kill()
             break
         proc.wait(timeout=_KILL_WAIT_SECONDS)
-        for reader in readers:
+        for reader, stream in zip(readers, (proc.stdout, proc.stderr), strict=True):
             reader.join(timeout=_KILL_WAIT_SECONDS)
+            if not reader.is_alive():  # closing a pipe another thread still reads could block; that one ends with its process
+                stream.close()
 
         killed = any(stop.values())
         return ProcessResult(

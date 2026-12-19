@@ -5,10 +5,10 @@ image with no network, the packages that image provides, resource limits, the te
 failure conditions, and how the evaluator's acceptance suite runs. Nothing is installed when a recipe runs: a project
 that needs a package the image does not provide fails before running, with the missing names.
 
-**The FastAPI and React runtimes are defined, not built.** Their images do not exist yet and have never run, so their
-recipes are not approved and every project that needs them is blocked, with this reason, until a person approves a
-built image. Only `python-cli` (python:3.12-alpine, the approved sandbox image) is approved. A runtime is ready only when
-its recipe is approved *and* its image is on the sandbox's approved list (`sandbox.policy.APPROVED_IMAGES`).
+**A runtime is trusted per computer, never by its name.** `python-cli` uses the sandbox's own image and is always ready. Every
+other runtime is built by `devpilot setup --stack <stack>`, must judge known working and broken projects correctly in the real
+sandbox, and is then approved by its exact image ID (`approve_runtime`, app/cli/stackruntime.py). Until then a project that
+needs it is blocked, with the command that enables it.
 
 Each recipe's job is made by `recipe_spec`, through `sandbox.policy.build_job`: its limits are the smaller of the
 recipe's and the settings', so no recipe can raise the sandbox's memory, CPU, process or time limits.
@@ -18,8 +18,9 @@ recipe's and the settings', so no recipe can raise the sandbox's memory, CPU, pr
   checked component folder, its code imports and no conftest.py outside the folder loads. The candidate's conftest.py
   inside the folder still runs, so this run is evidence for its own tests only; the evaluator's suite is the check.
 - **react-vitest** calls the image's fixed runner (backend/sandbox_images/verify-react/run-vitest.mjs), which copies the
-  component's approved files into /tmp and runs Vitest with DevPilot's own config. Never run on Docker: the image does
-  not exist.
+  component's approved files into /tmp and runs Vitest with DevPilot's own config.
+- **the `-stages` recipes** call the images' shared runner (backend/sandbox_images/common/stage_runner.py): lint, type-check, build, then
+  tests, stopping at the first stage that fails.
 """
 
 from __future__ import annotations
@@ -94,6 +95,17 @@ class Recipe:
     image_folder: str | None = None  # backend/sandbox_images/<folder>, which `devpilot setup --stack` builds
 
 
+def _package_names(folder: str) -> tuple[str, ...]:
+    """What an image really installs, read from the same pinned file its Dockerfile uses, so the two cannot drift apart."""
+    root = IMAGES_DIR / folder
+    if (root / "package.json").is_file():
+        return tuple(sorted(json.loads((root / "package.json").read_text(encoding="utf-8"))["dependencies"]))
+    if not (root / "requirements.txt").is_file():  # an installation without the image sources: nothing can be built from it either
+        return ()
+    lines = (root / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    return tuple(sorted(line.split("==")[0].lower() for line in lines if "==" in line and not line.startswith("#")))
+
+
 _COMMON_FAILURES = ("a non-zero exit code", "no test ran", "output the parser cannot read", "the time, memory, output or process limit", "a dependency the runtime does not provide")
 _PYTHON_ACCEPTANCE = ("python-unittest", APPROVED_COMMANDS["python-unittest"].argv)  # run at the staged folder's root
 RECIPES: dict[str, Recipe] = {
@@ -113,26 +125,14 @@ RECIPES: dict[str, Recipe] = {
     # otherwise, after measuring on Docker (docs/DOCKER_READINESS.md §4.1).
     "react-vite": Recipe(
         "react-vitest", "react-vite", ("node", VITEST_RUNNER), True, VITEST_JSON, "package.json",
-        Runtime("devpilot/verify-react:1", False, ("react", "react-dom", "vite", "vitest", "jsdom", "@vitejs/plugin-react", "@testing-library/react", "@testing-library/jest-dom",
-                                                   "@testing-library/user-event", "typescript"), "2g", 2.0, 512, 300.0),
+        Runtime("devpilot/verify-react:1", False, _package_names("verify-react"), "2g", 2.0, 512, 300.0),
         _COMMON_FAILURES, "the evaluator's frozen Vitest files for this component, by the same runner with --acceptance; the Python suite runs in the FastAPI image",
-        acceptance_job=("react-acceptance", ("node", VITEST_RUNNER, SLOT, "--acceptance")),
+        acceptance_job=("react-acceptance", ("node", VITEST_RUNNER, SLOT, "--acceptance")), image_folder="verify-react",
     ),
 }  # fmt: skip
 
 
 _STAGE_FAILURES = ("a failed lint, type-check, build or notebook stage", *_COMMON_FAILURES)
-
-
-def _package_names(folder: str) -> tuple[str, ...]:
-    """What an image really installs, read from the same pinned file its Dockerfile uses, so the two cannot drift apart."""
-    root = IMAGES_DIR / folder
-    if (root / "package.json").is_file():
-        return tuple(sorted(json.loads((root / "package.json").read_text(encoding="utf-8"))["dependencies"]))
-    if not (root / "requirements.txt").is_file():  # an installation without the image sources: nothing can be built from it either
-        return ()
-    lines = (root / "requirements.txt").read_text(encoding="utf-8").splitlines()
-    return tuple(sorted(line.split("==")[0].lower() for line in lines if "==" in line and not line.startswith("#")))
 
 
 def _staged(stack: str, profile: str, image: str, manifest: str | None, provides: tuple[str, ...], *, memory: str = "2g", cpus: float = 2.0, pids: int = 512, seconds: float = 600.0,
@@ -208,10 +208,15 @@ def _web_readiness(stack: str) -> tuple[bool, str]:
     return True, f"{stack} is verified in the self-tested devpilot/verify-web image: built-in browser checks plus independent acceptance checks frozen before coding"
 
 
-def readiness(stack: str) -> tuple[bool, str]:
-    """Whether this stack's work can be verified now, and if not, exactly why."""
+def readiness(stack: str, *, component: bool = False) -> tuple[bool, str]:
+    """Whether this stack's work can be verified now, and if not, exactly why. `component`: it is one part of a multi-stack
+    plan. Only React differs: alone it is a website, judged in a real browser, and as a part its own component tests judge it."""
     if stack in WEB_STACKS:
         return _web_readiness(stack)
+    if stack == "react-vite" and not component:
+        ok, why = _web_readiness(stack)
+        if ok or stack in _LOCAL_RUNTIMES:
+            return ok, why
     recipe = RECIPES.get(stack)
     if stack in _LOCAL_RUNTIMES and recipe is not None:
         return True, f"{recipe.name} runs in {recipe.runtime.image}, built and self-tested on this computer"

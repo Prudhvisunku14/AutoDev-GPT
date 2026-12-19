@@ -31,6 +31,11 @@ stacks:
     frameworks: [react, vite]
     description: A React + TypeScript front end built with Vite, tested with Playwright end-to-end tests.
     test_methods: [unit, e2e, static]
+    notes: |
+      React notes: React 19 with strict TypeScript and Vite. The project needs package.json (with a build script), index.html, vite.config.ts,
+      tsconfig.json and src/main.tsx. Test components with Vitest and Testing Library in src/*.test.tsx, importing from "vitest". Read the
+      API's address from import.meta.env.VITE_API_BASE_URL, and show loading, empty and error states. Nothing may load from another site.
+      Give controls real, visible names.
 
   static-html:
     name: Static website

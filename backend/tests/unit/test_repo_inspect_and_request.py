@@ -128,7 +128,9 @@ def test_once_the_verifier_is_self_tested_a_static_site_is_accepted_with_frozen_
     assert recipes.WEB_ENGINE_WIRED is True and decision.accepted and decision.stack == "static-html"
     assert "self-tested devpilot/verify-web image" in decision.reason and "frozen before coding" in decision.reason
     react = decide(classify("Build a dashboard for monthly sales"))
-    assert not react.accepted and react.stack == "react-vite"  # only static sites were enabled
+    assert react.accepted and react.stack == "react-vite"  # the same image's self-test covers a working and a broken React app
+    ok, why = recipes.readiness("react-vite", component=True)
+    assert not ok and "devpilot setup --stack react-vite" in why  # as one part of a full-stack project it needs its own runtime
 
 
 def test_the_repository_decides_the_stack_and_a_mismatch_is_declined(no_web_approval: None) -> None:

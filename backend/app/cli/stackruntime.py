@@ -30,7 +30,7 @@ Runner = Callable[..., subprocess.CompletedProcess[str]]
 Say = Callable[[str], None]
 APPROVALS = "approved-stack-runtimes.json"
 _BASES = {"python-dl": "python-ml"}  # built on top of another stack's image
-_OWN_CONTEXT = frozenset({"python-fastapi"})  # its Dockerfile copies from its own folder
+_OWN_CONTEXT = frozenset({"python-fastapi", "react-vite"})  # its Dockerfile copies from its own folder
 
 
 class StackRuntimeError(Exception):
@@ -82,15 +82,16 @@ def self_test(stack: str, sandbox: SandboxRunner, settings: Settings, *, work: P
     recipe, results = _recipe(stack), []
     for fixture in FIXTURES[stack]:
         work.mkdir(parents=True, exist_ok=True)
+        part = None if recipe.whole_project else "web"  # a runtime that only ever verifies a component gets one
         folder = Path(tempfile.mkdtemp(prefix="selftest-", dir=work))
         try:
             folder.chmod(0o755)  # the sandbox's user is not this one
             for rel, text in fixture.files.items():
-                target = folder / rel
+                target = folder / (part or "") / rel
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(text, encoding="utf-8", newline="\n")
             try:
-                result = recipes.judge_recipe(recipe, sandbox.run(recipes.recipe_spec(recipe, None, folder, settings)))
+                result = recipes.judge_recipe(recipe, sandbox.run(recipes.recipe_spec(recipe, part, folder, settings)))
             except SandboxError as exc:
                 raise StackRuntimeError(str(exc)) from exc
         finally:

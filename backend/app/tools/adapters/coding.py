@@ -478,7 +478,7 @@ def _verification_blocked(ctx: ToolContext) -> list[dict[str, Any]]:
     """Every component whose stack cannot be verified now, with the exact reason. Empty when all can."""
     blocked = []
     for component in _components(ctx):
-        ok, reason = readiness(component["stack"] or "")
+        ok, reason = readiness(component["stack"] or "", component=component["name"] is not None)
         if not ok:
             blocked.append({"component": component["name"] or "the project", "stack": component["stack"], "reason": reason})
     return blocked

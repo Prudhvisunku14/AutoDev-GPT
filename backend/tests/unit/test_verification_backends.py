@@ -199,7 +199,7 @@ def test_website_submit_fails_closed_without_the_website_verification_backend(tm
 @pytest.mark.parametrize("broken", [False, True])
 def test_submit_persists_browser_evidence_and_never_delivers_smoke_only(tmp_path, approved, monkeypatch, broken):
     # Test-only readiness: production remains disabled. Real DB, candidate and state transitions.
-    monkeypatch.setattr(coding, "readiness", lambda _: (True, "test-only"))
+    monkeypatch.setattr(coding, "readiness", lambda _stack, **_kw: (True, "test-only"))
     rig = Rig(tmp_path)
     docker = FakeDocker(verify_out=report(OK_STATIC) if not broken else report([{"name": "assets", "ok": False, "detail": "missing logo"}]))
     runtime = replace(rig.runtime, web=verifier(tmp_path / "web", docker))
