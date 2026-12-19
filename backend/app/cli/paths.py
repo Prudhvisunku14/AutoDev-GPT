@@ -43,6 +43,10 @@ class Paths:
         return self.home / "github-token.bin"  # encrypted for this Windows user (DPAPI); never plain text
 
     @property
+    def gemini_credentials(self) -> Path:
+        return self.home / "gemini-key.bin"  # encrypted for this Windows user (DPAPI); never plain text
+
+    @property
     def tools(self) -> Path:
         return self.home / "tools"
 

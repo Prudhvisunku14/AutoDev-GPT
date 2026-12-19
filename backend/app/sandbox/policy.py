@@ -135,6 +135,15 @@ APPROVED_IMAGES: dict[str, ApprovedImage] = {
     )
 }
 
+
+
+def approve_local_image(name: str, image_id: str) -> None:
+    """Allow one image built and self-tested on this computer, by its full ID, for this process (app/cli/stackruntime.py)."""
+    if not IMAGE_ID.fullmatch(image_id):
+        raise SandboxPolicyError("a local image is approved only by its full ID")
+    APPROVED_IMAGES[name] = ApprovedImage(name=name, reference=image_id)
+
+
 APPROVED_COMMANDS: dict[str, ApprovedCommand] = {
     cmd.name: cmd
     for cmd in (
@@ -171,7 +180,10 @@ def approved_image(reference: str) -> ApprovedImage:
     raise SandboxPolicyError("the image is not on the approved list")
 
 
-def build_job(command: str, image: str, argv: Sequence[str], workspace_dir: Path, settings: Settings, limits: Limits = Limits()) -> ExecSpec:
+def build_job(
+    command: str, image: str, argv: Sequence[str], workspace_dir: Path, settings: Settings, limits: Limits = Limits(),
+    *, tmp_mb: int | None = None, tmp_exec: bool = False, open_files: int | None = None,
+) -> ExecSpec:  # fmt: skip
     """The one place a container job is made. The image must be approved, the argument list is fixed by the caller's
     table (never a shell), and every limit is the smaller of what the job asks for and the settings."""
     approved_image(image)
@@ -183,6 +195,7 @@ def build_job(command: str, image: str, argv: Sequence[str], workspace_dir: Path
     return ExecSpec(
         command=command, image=image, argv=args, workspace_dir=workspace_dir, timeout_seconds=final.timeout_seconds,
         container_name=f"devpilot-sbx-{secrets.token_hex(8)}", memory=final.memory, cpus=final.cpus, pids=final.pids,
+        tmp_mb=tmp_mb, tmp_exec=tmp_exec, open_files=open_files,
     )  # fmt: skip
 
 

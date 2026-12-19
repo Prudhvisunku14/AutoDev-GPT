@@ -96,14 +96,14 @@ def live_settings(root: Path, *, approved: bool, limits: dict[str, Any] | None =
 
 def leftovers(cli: DockerCli) -> dict[str, list[str]]:
     containers = [c for label in (CONTAINER_LABEL, EDGE_LABEL, "devpilot.sandbox") for c in cli.labelled_containers(label)]
-    listed = subprocess.run(["docker", "network", "ls", "--format", "{{.Name}}"], capture_output=True, text=True, timeout=30).stdout.split()
+    listed = subprocess.run(["docker", "network", "ls", "--format", "{{.Name}}"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30).stdout.split()
     return {"containers": containers, "networks": [n for n in listed if n.startswith("devpilot-")]}
 
 
 def _ca_certificates(image: str) -> int:
     """How many certificate authorities the gateway's TLS context trusts. Asked with no network at all."""
     code = "import ssl; print(ssl.create_default_context().cert_store_stats()['x509_ca'])"
-    done = subprocess.run(["docker", "run", "--rm", "--network", "none", "--pull", "never", "--read-only", "--cap-drop", "ALL", image, "python", "-I", "-c", code], capture_output=True, text=True, timeout=60)
+    done = subprocess.run(["docker", "run", "--rm", "--network", "none", "--pull", "never", "--read-only", "--cap-drop", "ALL", image, "python", "-I", "-c", code], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
     return int(done.stdout.strip()) if done.returncode == 0 and done.stdout.strip().isdigit() else 0
 
 
@@ -154,7 +154,7 @@ def preflight(settings: Settings, cli: DockerCli, spend_limit: float = SPEND_LIM
 
 def model_access() -> bool:
     """GET /v1/models/{model}: not billed. It proves the key sees the model, not that quota remains."""
-    done = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "check_openai_access.py")], cwd=REPO_ROOT, capture_output=True, text=True, timeout=90)
+    done = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "check_openai_access.py")], cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
     print(done.stdout.strip())
     return done.returncode == 0
 

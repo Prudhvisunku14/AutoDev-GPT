@@ -36,6 +36,11 @@ class ExecSpec:
     memory: str | None = None
     cpus: float | None = None
     pids: int | None = None
+    # A job that builds something needs more room than a test run: a larger /tmp, and for compiled programs one they can run from.
+    # /tmp exists only inside the container and goes with it.
+    tmp_mb: int | None = None
+    tmp_exec: bool = False
+    open_files: int | None = None
 
 
 @dataclass(frozen=True)

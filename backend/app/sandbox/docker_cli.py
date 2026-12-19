@@ -28,6 +28,8 @@ from app.sandbox.spec import WORKSPACE_TARGET, ExecSpec
 CONTAINER_LABEL = "devpilot.sandbox"
 # "nobody": numeric, so the image needs no passwd entry for it to work.
 SANDBOX_USER = "65534:65534"
+MAX_TMP_MB = 2_048
+MAX_OPEN_FILES = 8_192
 SANDBOX_TMPFS = "/tmp:rw,noexec,nosuid,nodev,size=64m"
 CLI_TIMEOUT_SECONDS = 60.0
 VERSION_TIMEOUT_SECONDS = 30.0
@@ -90,13 +92,13 @@ def build_create_args(spec: ExecSpec, settings: Settings) -> list[str]:
         "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges",
         "--read-only",
-        "--tmpfs", SANDBOX_TMPFS,
+        "--tmpfs", SANDBOX_TMPFS if spec.tmp_mb is None else f"/tmp:rw,{'exec' if spec.tmp_exec else 'noexec'},nosuid,nodev,size={min(spec.tmp_mb, MAX_TMP_MB)}m,mode=1777",
         "--user", SANDBOX_USER,
         "--memory", memory,
         "--memory-swap", memory,
         "--cpus", f"{cpus:g}",
         "--pids-limit", str(pids),
-        "--ulimit", "nofile=256:256",
+        "--ulimit", "nofile={0}:{0}".format(min(spec.open_files or 256, MAX_OPEN_FILES)),
         "--init",
         "--workdir", WORKSPACE_TARGET,
         "--env", "HOME=/tmp",

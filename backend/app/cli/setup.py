@@ -133,6 +133,39 @@ def setup_command(
     return 1 if blockers(checks) else 0
 
 
+def setup_models(paths: Paths, config: UserConfig, *, gemini: bool, routing: str | None, paid: bool, stacks: list[str], rebuild: bool = False, interactive: bool = True, io: IO | None = None,
+                 ask_secret: Callable[[str], str] = secret_prompt, run: runtime.Runner = subprocess.run) -> int:  # fmt: skip
+    """`setup --gemini-key`, `--routing`, `--gemini-paid` and `--stack`. None of them calls a model."""
+    from app.cli import gemini_key, stackruntime
+
+    io = io or ConsoleIO()
+    paths.ensure()
+    if gemini:
+        if not interactive:
+            io.say(f"Setup stopped: a key is typed hidden in a terminal; otherwise set the {gemini_key.ENV_VARS[0]} environment variable.")
+            return 1
+        io.say("Create a key at https://aistudio.google.com/apikey. It is stored encrypted for your Windows account and sent only to Google.")
+        io.say("On the free tier Google uses what you send to improve its products: do not use it for private code.")
+        try:
+            gemini_key.store(paths.gemini_credentials, ask_secret("Gemini API key (input is hidden): ").strip())
+        except credentials.CredentialError as exc:
+            io.say(f"Setup stopped: {exc}")
+            return 1
+        io.say("  key stored.")
+        routing = routing or "tiered"
+    if routing or paid:
+        config = config.with_(routing=routing or config.routing, gemini_free_tier=False if paid else config.gemini_free_tier)
+        save(paths.config, config)
+        io.say(f"Model routing: {config.routing}" + (", Gemini counted at its paid price" if not config.gemini_free_tier else ""))
+    for stack in stackruntime.buildable() if "all" in stacks else stacks:
+        try:
+            stackruntime.setup_stack(paths, stack, run=run, rebuild=rebuild, say=io.say)
+        except stackruntime.StackRuntimeError as exc:
+            io.say(f"\nSetup stopped: the runtime for {stack} was not approved: {exc}")
+            return 1
+    return 0
+
+
 def setup_extras(paths: Paths, *, web_runtime: bool, github: bool, rebuild: bool = False, interactive: bool = True, io: IO | None = None,
                  ask_secret: Callable[[str], str] = secret_prompt, run: runtime.Runner = subprocess.run) -> int:  # fmt: skip
     """`setup --github-token` and `setup --web`. Neither makes an OpenAI request."""

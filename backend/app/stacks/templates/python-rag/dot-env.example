@@ -1,0 +1,6 @@
+# Copy to .env and fill in. Never commit .env.
+# fake needs no key and is for tests only: openai, gemini or fake
+LLM_PROVIDER=openai
+EMBEDDING_PROVIDER=openai
+OPENAI_API_KEY=
+GEMINI_API_KEY=

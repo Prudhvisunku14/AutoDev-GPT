@@ -184,6 +184,9 @@ class Run(Base):
     # What OpenAI holds for this run, which the next call is billed for, and the call now in flight.
     context_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     reserved_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    cached_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # the part of tokens_in read from a prompt cache
+    cut_offs: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # answers in a row cut off at the output cap
+    stopped_from: Mapped[str | None] = mapped_column(String(32), default=None)  # the state a limit stopped this run in, so it can be reopened
     verification_json: Mapped[str | None] = mapped_column(Text, default=None)  # the last test run, judged
     report_json: Mapped[str | None] = mapped_column(Text, default=None)  # written when the run ends
     recovery_json: Mapped[str | None] = mapped_column(Text, default=None)  # the last recovery decision (app/recovery/policy.py)

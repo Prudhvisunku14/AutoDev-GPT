@@ -65,10 +65,10 @@ def store_available() -> bool:
 
 
 def store_key(path: Path, key: str) -> None:
+    if not plausible(key):  # checked first: a typing mistake is the likelier problem, and the advice is the same everywhere
+        raise CredentialError("That does not look like an OpenAI API key (it starts with sk-)")
     if not store_available():
         raise CredentialError(f"There is no encrypted store on this system: set the {ENV_VAR} environment variable instead")
-    if not plausible(key):
-        raise CredentialError("That does not look like an OpenAI API key (it starts with sk-)")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(_transform(key.encode("utf-8"), protect=True))
 

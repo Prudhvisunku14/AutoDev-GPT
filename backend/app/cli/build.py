@@ -17,11 +17,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from app.cli import credentials, runtime, sources, webruntime
+from app.cli import credentials, gemini_key, runtime, sources, stackruntime, webruntime
 from app.cli.doctor import blockers, render, run_checks
 from app.cli.engine import API, EngineRefused, LiveEngine, Session
 from app.cli.paths import Paths
-from app.cli.request import Decision, classify, decide
+from app.cli.request import classify, decide
 from app.cli.userconfig import MAX_CAP_USD, UserConfig
 from app.repos.github_access import Checkout, RepoAccessError
 from app.repos.github_url import RepoUrlError
@@ -120,21 +120,30 @@ def choose_stack(requested: str | None, io: IO, interactive: bool) -> str | None
 # --- Spending approval ------------------------------------------------------------------------------------
 
 
-def approval_text(config: UserConfig, cap: float) -> str:
+def approval_text(config: UserConfig, cap: float, paths: Paths | None = None) -> str:
+    if config.tiered and paths is not None:
+        from app.cli.tiered import describe_models, tiered_settings
+
+        models = f"  Models, cheapest capable one first (prices from config/models.yaml: check them against your own pricing pages):\n{describe_models(tiered_settings(paths, config, cap_usd=cap))}\n"
+        if config.gemini_free_tier and gemini_key.source(paths.gemini_credentials):
+            models += "  Google uses content sent on Gemini's free tier to improve its products: do not send private code that way.\n"
+        who = "planning and coding together"
+    else:
+        models = f"  Model: {config.model}  (${config.price_input_per_mtok} in / ${config.price_output_per_mtok} out per 1M tokens: {config.prices_note})\n"
+        who = "GPT planning and OpenCode coding together"
     return (
-        "\nSpending approval\n"
-        f"  Model: {config.model}  (${config.price_input_per_mtok} in / ${config.price_output_per_mtok} out per 1M tokens: {config.prices_note})\n"
-        f"  This build may spend at most ${cap:.2f}, GPT planning and OpenCode coding together.\n"
+        f"\nSpending approval\n{models}"
+        f"  This build may spend at most ${cap:.2f}, {who}.\n"
         "  Its real cost cannot be known beforehand: it depends on the plan and on how many repairs the tests need.\n"
         f"  What is certain is the limit: before every model request the most it could cost is worked out, and a request that could\n"
         f"  take the build past ${cap:.2f} is not sent. A build that hits the limit stops and is reported as stopped, not as a success.\n"
-        "  Your OpenAI invoice is the authority on what was actually billed.\n"
+        "  Your provider's invoice is the authority on what was actually billed.\n"
     )
 
 
-def confirm_spend(config: UserConfig, cap: float, io: IO, approve_flag: float | None) -> bool:
+def confirm_spend(config: UserConfig, cap: float, io: IO, approve_flag: float | None, *, paths: Paths | None = None) -> bool:
     """The person's own go-ahead. Only the typed phrase or an exact --approve-spend figure counts; nothing else starts a paid build."""
-    io.say(approval_text(config, cap))
+    io.say(approval_text(config, cap, paths))
     if approve_flag is not None:
         if abs(approve_flag - cap) > 1e-9:
             io.say(f"Refused: --approve-spend {approve_flag:.2f} is not this build's limit of ${cap:.2f}.")
@@ -188,8 +197,15 @@ def describe_event(event: dict[str, Any]) -> str | None:
     if kind == "delivery.finished":
         files = p.get("files")
         return f"Delivered {len(files) if isinstance(files, list) else '?'} file(s)"
+    if kind == "coding.model_call":
+        cost = p.get("cost_usd")
+        return f"  {p.get('provider')} {p.get('model')} (tier {p.get('tier')}): {p.get('input_tokens')} in, {p.get('cached_input_tokens') or 0} cached, {p.get('output_tokens')} out" + (f", ${cost:.4f}" if isinstance(cost, int | float) else "")
+    if kind == "llm.retry":
+        return f"The model could not be reached ({p.get('kind')}); trying again"
+    if kind == "llm.cut_off":
+        return "The model's answer was cut off at its length limit; asking again with more room"
     if kind == "llm.error":
-        return f"OpenAI error ({p.get('kind')}): {str(p.get('message', ''))[:160]}"
+        return f"Model error ({p.get('kind')}): {str(p.get('message', ''))[:160]}"
     if kind in ("run.failed", "run.stopped"):
         return f"The run stopped ({p.get('reason', 'error')}): {str(p.get('detail', ''))[:200]}"
     if kind == "run.cancelled":
@@ -210,6 +226,8 @@ class BuildResult:
     folder: Path | None = None
     reason: str | None = None  # why there is no ZIP
     verification: str | None = None
+    run_id: str | None = None
+    resumable: bool = False  # it stopped, but nothing is lost: `devpilot resume` continues it
 
     @property
     def ok(self) -> bool:
@@ -247,9 +265,9 @@ def _decide(session: Session, approval: dict[str, Any], io: IO) -> bool:
     return True
 
 
-def _wait(session: Session, run_id: str, io: IO, *, sleep: Callable[[float], None], clock: Callable[[], float]) -> dict[str, Any]:
+def _wait(session: Session, run_id: str, io: IO, *, sleep: Callable[[float], None], clock: Callable[[], float], after_seq: int = 0) -> dict[str, Any]:
     deadline = clock() + session.settings.run_wall_clock_seconds + 120.0
-    seq = 0
+    seq = after_seq
     while True:
         run = _json(session.client.get(f"{API}/runs/{run_id}", headers=session.headers), "reading the run")
         events = _json(session.client.get(f"{API}/runs/{run_id}/events", params={"after_seq": seq, "limit": 500}, headers=session.headers), "reading the events")
@@ -261,8 +279,8 @@ def _wait(session: Session, run_id: str, io: IO, *, sleep: Callable[[float], Non
         if run["ended_at"]:
             return run
         if run["pause_reason"]:
-            io.say(f"The build paused ({run['pause_reason']}), so it is being closed: nothing carries on spending unattended.")
-            return _cancel(session, run_id)
+            io.say(f"The build paused ({run['pause_reason']}): {run.get('status_detail') or ''}")
+            return run  # kept as it is: a paused run spends nothing, and `devpilot resume` continues it
         if run["state"] == "AWAITING_APPROVAL":
             for approval in _json(session.client.get(f"{API}/approvals", params={"run_id": run_id}, headers=session.headers), "reading the questions"):
                 if not _decide(session, approval, io):
@@ -270,8 +288,8 @@ def _wait(session: Session, run_id: str, io: IO, *, sleep: Callable[[float], Non
                     return _cancel(session, run_id)
             deadline = clock() + session.settings.run_wall_clock_seconds + 120.0  # time spent answering is not the build's
         elif clock() > deadline:
-            io.say("The build did not finish in time, so it is being closed.")
-            return _cancel(session, run_id)
+            io.say("The build did not finish in time. It stops here and can be resumed.")
+            return run
         sleep(POLL_SECONDS)
 
 
@@ -397,10 +415,45 @@ def run_build(session: Session, prompt: str, stack: str, cap: float, output: Pat
     try:
         final = _wait(session, run["id"], io, sleep=sleep, clock=clock)
     except KeyboardInterrupt:
-        io.say("\nStopping the build…")
-        final = _cancel(session, run["id"])
-        return BuildResult(final["state"], final.get("cost_usd"), reason="you stopped it")
+        return _interrupted(session, run["id"], io)
+    return _result(session, final, output, io)
+
+
+def continue_run(session: Session, run_id: str, cap: float, output: Path, io: IO, *, sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> BuildResult:
+    """Start a paused, interrupted or limit-stopped run again, under a newly approved limit for the whole run."""
+    seq = 0
+    while events := _json(session.client.get(f"{API}/runs/{run_id}/events", params={"after_seq": seq, "limit": 500}, headers=session.headers), "reading the events"):
+        seq = events[-1]["seq"]  # what happened before is not shown again
+    run = _json(session.client.get(f"{API}/runs/{run_id}", headers=session.headers), "reading the run")
+    if run["state"] != "AWAITING_APPROVAL":  # a run that waits for an answer continues with the answer
+        _json(session.client.post(f"{API}/runs/{run_id}/start", json={"approved_max_usd": cap}, headers=session.headers), "resuming the build")
+    io.say("\nBuild resumed. Progress:")
+    try:
+        # The start is queued, so for a moment the run still shows why it had paused: wait until the worker has taken it.
+        deadline = clock() + 60.0
+        while run["state"] != "AWAITING_APPROVAL" and clock() < deadline:
+            news = _json(session.client.get(f"{API}/runs/{run_id}/events", params={"after_seq": seq, "limit": 500}, headers=session.headers), "reading the events")
+            if any(e["type"] == "run.resumed" for e in news):
+                break
+            sleep(min(POLL_SECONDS, 0.2))
+        final = _wait(session, run_id, io, sleep=sleep, clock=clock, after_seq=seq)
+    except KeyboardInterrupt:
+        return _interrupted(session, run_id, io)
+    return _result(session, final, output, io)
+
+
+def _interrupted(session: Session, run_id: str, io: IO) -> BuildResult:
+    """Ctrl+C: the engine closes, which pauses the run at its last finished step. Nothing is thrown away."""
+    io.say("\nStopping the build…")
+    run = _json(session.client.get(f"{API}/runs/{run_id}", headers=session.headers), "reading the run")
+    return BuildResult(run["state"], run.get("cost_usd"), reason="you stopped it", run_id=run_id, resumable=run["ended_at"] is None)
+
+
+def _result(session: Session, final: dict[str, Any], output: Path, io: IO) -> BuildResult:
+    if final["ended_at"] is None:
+        return BuildResult(final["state"], final.get("cost_usd"), reason=final.get("status_detail") or final.get("pause_reason") or "it has not finished", run_id=final["id"], resumable=True)
     result = package(session, final, output, io)
+    result.run_id, result.resumable = final["id"], final.get("stopped_from") is not None
     if not result.ok and final["state"] != "COMPLETED":
         result.reason = final.get("status_detail") or final.get("outcome") or result.reason
     return result
@@ -418,16 +471,30 @@ def load_web_approval(paths: Paths, io: IO | None = None) -> str | None:
 
 def summarise(result: BuildResult, io: IO) -> None:
     cost = f"${result.cost_usd:.4f}" if isinstance(result.cost_usd, int | float) else "unknown"
-    io.say(f"\nFinal state: {result.state}. Recorded cost: {cost} (your OpenAI invoice is the authority).")
+    io.say(f"\nFinal state: {result.state}. Recorded cost: {cost} (your provider's invoice is the authority).")
     if result.ok:
         how = "its own generated tests passed in Docker (no independent acceptance suite)" if result.verification == "generated-tests" else "independent acceptance passed"
         io.say(f"Verified: {how}.\n  ZIP:    {result.zip_path}\n  Folder: {result.folder}")
     else:
         io.say(f"No ZIP was made: {result.reason}")
+        if result.resumable:
+            io.say(f"Nothing is lost. Continue it with: devpilot resume {result.run_id}" + ("  (add --max-usd to raise its limit)" if result.state == "STOPPED_BY_POLICY" else ""))
 
 
 # --- The command ------------------------------------------------------------------------------------------
 
+
+def open_engine(paths: Paths, config: UserConfig, cap: float, io: IO) -> Any:
+    """The engine this installation is configured for, after its local checks. Raises EngineRefused before anything is spent."""
+    if config.tiered:
+        from app.cli.tiered import TieredEngine
+
+        return TieredEngine(paths, config, cap_usd=cap, say=io.say)
+    key = credentials.load_key(paths.credentials)
+    image_id, why = runtime.load_approval(paths)
+    if key is None or image_id is None:
+        raise EngineRefused(f"{why or 'the OpenAI key is missing'}: run setup.cmd")
+    return _default_engine(paths, config, key, image_id, runtime.opencode_manifest(paths), cap, io)
 
 EngineFactory = Callable[[Paths, UserConfig, str, str, Path, float, IO], Any]
 
@@ -501,18 +568,19 @@ def build_command(
         gh, remote = found
         io.say(remote.describe())
     load_web_approval(paths, io)
+    stackruntime.load_approvals(paths, io.say)
     decision = decide(request, remote.profile if remote is not None else None, chosen_stack=stack)
     if not decision.accepted or decision.stack is None:
         io.say(f"\nNot built: {decision.reason}.\nNothing was started or spent.")
         return 2
     chosen = decision.stack
     io.say(f"\nStack: {chosen} ({decision.stack_name})" + (f"; starting from the repository ({request.intent})" if remote is not None else ""))
-    if not confirm_spend(config, cap, io, approve_spend):
+    if not confirm_spend(config, cap, io, approve_spend, paths=paths):
         io.say("\nNot approved: nothing was started, contacted or spent.")
         return 0
 
-    key = credentials.load_key(paths.credentials)
-    image_id, why = runtime.load_approval(paths)
+    key = credentials.load_key(paths.credentials) if not config.tiered else ""
+    image_id, why = runtime.load_approval(paths) if not config.tiered else ("", "")
     if key is None or image_id is None:  # the checks above passed, so this is a race (the key or image changed): refuse, do not guess
         io.say(f"Refused: {why or 'the OpenAI key is missing'}.")
         return 1
@@ -526,7 +594,8 @@ def build_command(
             io.say(f"\nNothing was spent. {sources.explain(exc, has_token=bool(gh and gh.authorized))}")
             return 1
     try:
-        with engine_factory(paths, config, key, image_id, runtime.opencode_manifest(paths), cap, io) as session:
+        engine = open_engine(paths, config, cap, io) if config.tiered and engine_factory is _default_engine else engine_factory(paths, config, key, image_id, runtime.opencode_manifest(paths), cap, io)
+        with engine as session:
             result = run_build(session, text, chosen, cap, out_dir, io, source=source, intent=request.intent)
     except EngineRefused as exc:
         io.say(f"\nNothing was spent. {exc}")

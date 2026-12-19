@@ -25,7 +25,9 @@ from app.core.auth import require_api_token
 from app.core.events import event_payload, list_events
 from app.db import repositories
 from app.db.models import AcceptanceCriterion, Event, PlanTask, Project, Requirement, Run, RunState, ToolInvocation
+from app.orchestrator.budget import limit_left
 from app.orchestrator.run_control import cancel_run as cancel_run_and_close
+from app.orchestrator.run_control import reopen_run
 from app.verification.report import build_report
 from app.schemas.api import (
     AnalysisOut,
@@ -86,11 +88,19 @@ def start_run(
     """Start a CREATED run, or resume a paused one. Calls GPT; may cost money."""
     run = load_run(session, run_id)
     project = load_project(session, run.project_id)
-    if run.is_terminal:
+    settings = request.app.state.settings
+    reopening = run.state is RunState.STOPPED_BY_POLICY and run.stopped_from is not None
+    if reopening:
+        hit = limit_left(run, settings)
+        if hit is not None:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"This run was stopped by a limit that still leaves no room: {hit.detail}. Raise the limit, then start it again")
+        active = repositories.get_active_run(session, project.id)
+        if active is not None:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"Project already has an active run ({active.id})")
+    elif run.is_terminal:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Run is already {run.state}")
     if run.state is RunState.AWAITING_APPROVAL:
         raise HTTPException(status.HTTP_409_CONFLICT, "Run is waiting for an approval decision")
-    settings = request.app.state.settings
     limit = settings.run_budget_usd
     # What makes a limit unenforceable is reported first: approving a limit that cannot be enforced would mean nothing.
     if not settings.cost_known:
@@ -105,7 +115,7 @@ def start_run(
     # REQUIRE_SPEND_APPROVAL. Only scripted GPT (FakeLLM), which costs nothing, starts without one. With the setting on,
     # resuming a paused run needs it again too.
     paid = not request.app.state.scripted_llm
-    if approval is None and (settings.require_spend_approval or (run.started_at is None and (paid or project.stack is not None))):
+    if approval is None and (settings.require_spend_approval or (reopening and paid) or (run.started_at is None and (paid or project.stack is not None))):
         raise HTTPException(status.HTTP_409_CONFLICT, f"This backend starts a run only with a spending approval: approve its limit of ${limit:.2f}")
     if approval is not None:
         if abs(approval.approved_max_usd - limit) > _SAME_DOLLARS:
@@ -129,6 +139,8 @@ def start_run(
     refusal = policy.admit(session, run) if policy is not None else None
     if refusal is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Not started: {refusal}")
+    if reopening:
+        reopen_run(session, run, events)
     if approval is not None:
         events.record(session, project_id=run.project_id, run_id=run.id, type="run.spend_approved", payload={"max_usd": limit, "state": run.state})
     events.record(session, project_id=run.project_id, run_id=run.id, type="run.start_requested", payload={"state": run.state})

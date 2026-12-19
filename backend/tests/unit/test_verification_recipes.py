@@ -133,7 +133,13 @@ def test_a_recipe_job_is_capped_by_the_settings_and_never_raises_them(tmp_path: 
         image = recipes.RECIPES[stack].runtime.image
         monkeypatch.setitem(policy.APPROVED_IMAGES, stack, policy.ApprovedImage(stack, image))
     settings = make_settings(tmp_path)
+    for stack, recipe in recipes.RECIPES.items():
+        monkeypatch.setitem(policy.APPROVED_IMAGES, stack, policy.ApprovedImage(stack, recipe.runtime.image))
     jobs = {s: recipes.recipe_spec(r, None if not r.takes_folder else "web", tmp_path, settings) for s, r in recipes.RECIPES.items()}
+    staged = {s for s, r in recipes.RECIPES.items() if r.result_format == recipes.STAGES}
+    assert all(jobs[s].memory == "1g" and jobs[s].cpus == 1.0 and jobs[s].pids == 256 and jobs[s].timeout_seconds == 300 for s in staged)  # each asked for more
+    assert {s for s, j in jobs.items() if j.tmp_exec} == {"cpp-cmake"}  # only compiled programs may run from /tmp
+    jobs = {s: j for s, j in jobs.items() if s not in staged}
     limits = {s: (j.memory, j.cpus, j.pids, j.timeout_seconds) for s, j in jobs.items()}
     assert limits == {"python-cli": ("512m", 1.0, 128, 120.0), "python-fastapi": ("1g", 1.0, 256, 180.0), "react-vite": ("1g", 1.0, 256, 300.0)}  # React asked for 2g, 2 CPUs, 512
     tight = make_settings(tmp_path, sandbox_memory="256m", sandbox_cpus=0.5, sandbox_pids_limit=64, sandbox_timeout_seconds=60)

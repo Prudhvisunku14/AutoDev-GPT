@@ -321,19 +321,19 @@ def test_a_tool_approval_is_denied_unless_the_person_types_yes() -> None:
         assert client.posts[0][1] == {"decision": decision}
 
 
-def test_a_paused_build_is_closed_so_nothing_goes_on_spending_unattended() -> None:
+def test_a_paused_build_is_left_paused_so_it_spends_nothing_and_can_be_resumed() -> None:
     client = stub_run([run("IMPLEMENTING", pause_reason="budget")], [])
     io = ScriptedIO()
     build._wait(loop_session(client), "r1", io, sleep=lambda s: None, clock=lambda: 0.0)
-    assert "paused (budget)" in io.text and any("/cancel" in url for url, _ in client.posts)
+    assert "paused (budget)" in io.text and client.posts == []  # not cancelled: `devpilot resume` continues it
 
 
-def test_a_build_that_outlives_its_time_is_closed() -> None:
+def test_a_build_that_outlives_its_time_stops_and_can_be_resumed() -> None:
     ticks = iter(range(0, 100_000, 700))
     client = stub_run([run("IMPLEMENTING")] * 5, [])
     io = ScriptedIO()
     build._wait(loop_session(client), "r1", io, sleep=lambda s: None, clock=lambda: float(next(ticks)))
-    assert "did not finish in time" in io.text and any("/cancel" in url for url, _ in client.posts)
+    assert "did not finish in time" in io.text and "can be resumed" in io.text and client.posts == []
 
 
 def test_the_start_always_carries_the_approved_cap_and_a_refusal_by_the_engine_is_reported() -> None:

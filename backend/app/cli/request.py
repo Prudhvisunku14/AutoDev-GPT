@@ -16,11 +16,14 @@ from dataclasses import dataclass
 
 from app.repos.github_url import RepoRef, find_repo_url
 from app.repos.inspect import ProjectProfile
+from app.stacks.detect import detect
 from app.verification.recipes import readiness
 
 STACK_NAMES = {
     "python-cli": "Python command-line application", "static-html": "static website (HTML, CSS, JavaScript)", "react-vite": "React + Vite + TypeScript website",
-    "react-fastapi": "React + FastAPI full-stack application", "python-fastapi": "FastAPI service",
+    "react-fastapi": "React + FastAPI full-stack application", "python-fastapi": "FastAPI service", "python-app": "Python application with third-party packages",
+    "python-ml": "machine-learning project", "python-dl": "PyTorch deep-learning project", "python-rag": "RAG or LLM application", "node-app": "Node.js application",
+    "next-app": "Next.js application", "cpp-cmake": "C++ program",
 }  # fmt: skip
 
 _W = r"(?<![\w-])"  # a word start that a hyphen does not count as
@@ -95,6 +98,10 @@ class Decision:
 def decide(request: BuildRequest, profile: ProjectProfile | None = None, *, chosen_stack: str | None = None) -> Decision:
     """Whether to build, on which stack. A repository's own files outrank the words; a stack the person chose (--stack)
     outranks incidental words; the words outrank the default."""
+    if profile is None and chosen_stack is None and request.kind != "mobile":
+        chosen_stack = detect(request.text)  # the request names a technology that has its own stack
+        if request.kind == "cli" and chosen_stack == "next-app":  # a command-line tool about a web framework is not a website
+            chosen_stack = None
     if request.unsupported and not (profile and profile.stack) and chosen_stack is None:
         return Decision(None, False, f"“{request.unsupported}” cannot be built: DevPilot has no way to build or verify it (it supports Python command-line applications, static HTML and React + Vite, each only once its verification is ready)")
     if profile is not None:

@@ -17,7 +17,6 @@ A token lives only inside the authorizer. Grants, events and tool results hold i
 from __future__ import annotations
 
 import itertools
-import secrets
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime

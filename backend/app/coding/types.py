@@ -93,6 +93,7 @@ class CodingTask:
     max_tokens: int
     timeout_seconds: float
     workspace: Path | None = None  # the disposable copy on the host; a provider in a container sees its own mount
+    tier: int = 2  # how strong a model the task needs now (app/llm/routing.py); a provider with one fixed model ignores it
 
 
 @dataclass
@@ -108,6 +109,7 @@ class CodingOutcome:
     files_reported: list[str] = field(default_factory=list)  # what the engine said it edited; audited separately
     permission_rejections: list[str] = field(default_factory=list)
     reconnects: int = 0
+    pause: bool = False  # the model provider could not answer: pause the run instead of counting this as a failed attempt
     stop: StopReport | None = None  # how the attempt ended; the caller restores only through its guard
 
 

@@ -127,7 +127,7 @@ def fetch_opencode(paths: Paths, *, run: Runner = subprocess.run) -> Path:
     if opencode_ok(paths) is None:
         return opencode_manifest(paths)
     paths.opencode_cache.mkdir(parents=True, exist_ok=True)
-    done = run([sys.executable, "-I", str(FETCH_SCRIPT), "--cache-dir", str(paths.opencode_cache)], capture_output=True, text=True, timeout=900)
+    done = run([sys.executable, "-I", str(FETCH_SCRIPT), "--cache-dir", str(paths.opencode_cache)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
     if done.returncode != 0:
         tail = "\n".join((done.stdout + done.stderr).strip().splitlines()[-4:])
         raise ProvisionError(f"the OpenCode download or its verification failed:\n{tail}")
@@ -142,7 +142,7 @@ def fetch_opencode(paths: Paths, *, run: Runner = subprocess.run) -> Path:
 
 def docker(args: list[str], *, run: Runner = subprocess.run, timeout: float = 120.0) -> subprocess.CompletedProcess[str]:
     try:
-        return run(["docker", *args], capture_output=True, text=True, timeout=timeout)
+        return run(["docker", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except FileNotFoundError as exc:
         raise ProvisionError("Docker is not installed or not on PATH: install Docker Desktop and start it") from exc
     except subprocess.TimeoutExpired as exc:

@@ -38,6 +38,7 @@ class LLMErrorKind(StrEnum):
     # Not a fault: the caller refused to send the request (the smoke-test guard, a dry run).
     # The run pauses as "llm_stopped" and no llm.error event is recorded.
     STOPPED = "STOPPED"
+    BUDGET = "BUDGET"  # a router found no model whose worst case fits what is left to spend
 
 
 # A run hitting one of these pauses and can be resumed after the cause is fixed.
@@ -57,7 +58,7 @@ RESUMABLE_ERROR_KINDS = frozenset(
 class LLMError(Exception):
     def __init__(
         self, kind: LLMErrorKind, message: str, *, status_code: int | None = None, code: str | None = None, request_id: str | None = None,
-        retry_after: float | None = None, rate_limit: dict[str, str] | None = None,
+        retry_after: float | None = None, rate_limit: dict[str, str] | None = None, charged_usd: float | None = None, attempts: tuple[dict[str, Any], ...] = (),
     ) -> None:  # fmt: skip
         super().__init__(message)
         self.kind = kind
@@ -67,10 +68,12 @@ class LLMError(Exception):
         self.request_id = request_id  # what to quote to OpenAI's support
         self.retry_after = retry_after  # seconds, from Retry-After when OpenAI sent one
         self.rate_limit = rate_limit or {}  # the x-ratelimit-* headers. Never an authorization header
+        self.charged_usd = charged_usd  # what a router knows its failed calls may have cost; None: the caller decides
+        self.attempts = attempts  # every model a router tried, for the event log
 
     def facts(self) -> dict[str, Any]:
         """What is known about the failure beyond its message, for the run's event log."""
-        found = {"status_code": self.status_code, "code": self.code, "request_id": self.request_id, "retry_after": self.retry_after, "rate_limit": self.rate_limit or None}
+        found = {"status_code": self.status_code, "code": self.code, "request_id": self.request_id, "retry_after": self.retry_after, "rate_limit": self.rate_limit or None, "attempts": list(self.attempts) or None}
         return {k: v for k, v in found.items() if v is not None}
 
     @property
@@ -89,6 +92,7 @@ class FunctionCall:
 class Usage:
     input_tokens: int = 0
     output_tokens: int = 0
+    cached_input_tokens: int = 0  # the part of the input read from the provider's prompt cache
 
 
 @dataclass(frozen=True)
@@ -97,6 +101,19 @@ class LLMRequest:
     input: list[dict[str, Any]]
     tools: list[dict[str, Any]]
     previous_response_id: str | None
+    # The whole conversation, rebuilt from the database (app/llm/transcript.py), and the new messages that follow it. A router
+    # always sends these, and the single-model client falls back to them when OpenAI no longer holds the stored response.
+    history: tuple[dict[str, Any], ...] = ()
+    messages: tuple[str, ...] = ()
+    tier: int = 2
+    purpose: str = "orchestrate"
+    max_output_tokens: int | None = None  # overrides the configured cap
+    output_scale: int = 1  # multiplies the cap, after an answer was cut off at it
+    budget_usd: float | None = None  # what is left to spend; a router never sends a call that could pass it
+    cache_key: str | None = None  # groups requests that share a prefix, for the provider's prompt cache
+
+    def full_input(self) -> list[dict[str, Any]]:
+        return [*self.history, *({"role": "user", "content": m} for m in self.messages)]
 
 
 @dataclass(frozen=True)
@@ -107,6 +124,26 @@ class LLMResponse:
     usage: Usage = Usage()
     status: str = "completed"
     incomplete_reason: str | None = None
+    # Set by a router, which knows which model answered and at what price.
+    model: str | None = None
+    provider: str | None = None
+    tier: int | None = None
+    cost_usd: float | None = None
+    attempts: tuple[dict[str, Any], ...] = ()  # models tried before this one answered
+
+    @property
+    def cut_off(self) -> bool:
+        """The answer ran into its output cap before a usable function call was finished. Its text and calls mean nothing."""
+        if self.status != "incomplete" or self.incomplete_reason not in (None, "max_output_tokens"):
+            return False
+        return not self.function_calls or not all(_is_json_object(c.arguments) for c in self.function_calls)
+
+
+def _is_json_object(text: str) -> bool:
+    try:
+        return isinstance(json.loads(text), dict)
+    except (json.JSONDecodeError, TypeError):
+        return False
 
 
 class LLMClient(Protocol):
@@ -161,21 +198,32 @@ def rate_wait(error: LLMError, tries: int, waited: float) -> float | None:
     return wait if wait <= RATE_WAIT_CAP and waited + wait <= RATE_WAIT_TOTAL else None
 
 
+ROUTED_PREFIX = "routed:"  # response ids a router hands out: no provider stores them, so they are never sent back
+REPLAY_CODES = frozenset({"previous_response_not_found"})
+
+
 class OpenAIResponsesClient:
-    def __init__(self, settings: Settings, *, http_client: httpx.Client | None = None, sleep: Callable[[float], None] = time.sleep) -> None:
-        if settings.openai_api_key is None or not settings.openai_model:
+    def __init__(
+        self, settings: Settings, *, http_client: httpx.Client | None = None, sleep: Callable[[float], None] = time.sleep,
+        model: str | None = None, max_output_tokens: int | None = None, reasoning: str | None = None, wait_out_rate_limits: bool = True,
+    ) -> None:  # fmt: skip
+        """`model` and `max_output_tokens` are given by a router for each of its models; otherwise the settings decide."""
+        name = model or settings.openai_model
+        if settings.openai_api_key is None or not name:
             raise LLMError(LLMErrorKind.CONFIG, "OPENAI_API_KEY and OPENAI_MODEL must be set")
-        unbounded = spend_bound_problem(settings)
+        unbounded = None if max_output_tokens is not None else spend_bound_problem(settings)
         if unbounded is not None:  # the same rule as llm_config_problem, here too, so no caller can build an uncapped client
             raise LLMError(LLMErrorKind.CONFIG, unbounded)
         self._sleep = sleep
-        self._model = settings.openai_model
-        self._max_output_tokens = settings.openai_max_output_tokens
+        self._model = name
+        self._max_output_tokens = max_output_tokens or settings.openai_max_output_tokens
+        self._reasoning = reasoning
+        self._wait = wait_out_rate_limits
         self._client = openai.OpenAI(
             api_key=settings.openai_api_key.get_secret_value(),
             base_url=settings.openai_base_url or DEFAULT_OPENAI_BASE_URL,
             timeout=settings.openai_timeout_seconds,
-            max_retries=settings.openai_max_retries,
+            max_retries=0 if model is not None else settings.openai_max_retries,
             http_client=http_client,
         )
 
@@ -191,9 +239,16 @@ class OpenAIResponsesClient:
         }
         if request.tools:
             kwargs["tool_choice"] = "required"
-        if request.previous_response_id:
+        if self._reasoning is not None:
+            kwargs["reasoning"] = {"effort": self._reasoning}
+        if request.cache_key:
+            kwargs["prompt_cache_key"] = request.cache_key
+        if request.previous_response_id and not request.previous_response_id.startswith(ROUTED_PREFIX):
             kwargs["previous_response_id"] = request.previous_response_id
-        kwargs["max_output_tokens"] = self._max_output_tokens  # always set: the constructor refuses a client without it
+        elif request.history:  # nothing is stored to continue from: send the conversation itself
+            kwargs["input"] = request.full_input()
+        # Always set: the constructor refuses a client without a cap.
+        kwargs["max_output_tokens"] = (request.max_output_tokens or self._max_output_tokens) * max(request.output_scale, 1)
         tries, waited = 0, 0.0
         while True:
             try:
@@ -201,7 +256,13 @@ class OpenAIResponsesClient:
                 break
             except openai.OpenAIError as exc:
                 error = map_openai_error(exc)
-                wait = rate_wait(error, tries, waited)
+                if error.code in REPLAY_CODES and request.history and "previous_response_id" in kwargs:
+                    # OpenAI deletes stored responses after a while, and a run may be resumed later than that. The refusal was
+                    # not processed, so it was not billed: send the conversation from the database instead, once.
+                    del kwargs["previous_response_id"]
+                    kwargs["input"] = request.full_input()
+                    continue
+                wait = rate_wait(error, tries, waited) if self._wait else None
                 if wait is None:
                     raise error from None
                 tries, waited = tries + 1, waited + wait
@@ -251,9 +312,9 @@ def map_openai_error(exc: openai.OpenAIError) -> LLMError:
             kind = LLMErrorKind.QUOTA if code in HARD_QUOTA_CODES else LLMErrorKind.RATE_LIMIT
             return LLMError(kind, f"OpenAI rate limit or quota ({status}): {detail}", **facts)
         if isinstance(exc, openai.NotFoundError):
-            return LLMError(LLMErrorKind.MODEL_NOT_FOUND, f"OpenAI resource not found ({status}): {detail}", status_code=status)
+            return LLMError(LLMErrorKind.MODEL_NOT_FOUND, f"OpenAI resource not found ({status}): {detail}", status_code=status, code=code)
         if isinstance(exc, openai.BadRequestError | openai.UnprocessableEntityError):
-            return LLMError(LLMErrorKind.BAD_REQUEST, f"OpenAI refused the request ({status}): {detail}", status_code=status)
+            return LLMError(LLMErrorKind.BAD_REQUEST, f"OpenAI refused the request ({status}): {detail}", status_code=status, code=code)
         if status >= 500:
             return LLMError(LLMErrorKind.TRANSIENT, f"OpenAI server error ({status})", status_code=status)
         return LLMError(LLMErrorKind.UNEXPECTED, f"OpenAI error ({status}): {detail}", status_code=status)
@@ -281,6 +342,7 @@ def _parse_response(response: Any) -> LLMResponse:
         usage=Usage(
             input_tokens=int(getattr(usage, "input_tokens", 0) or 0),
             output_tokens=int(getattr(usage, "output_tokens", 0) or 0),
+            cached_input_tokens=int(getattr(getattr(usage, "input_tokens_details", None), "cached_tokens", 0) or 0),
         ),
         status=str(getattr(response, "status", "completed") or "completed"),
         incomplete_reason=getattr(incomplete, "reason", None),

@@ -30,9 +30,8 @@ class LimitHit:
 
 def turn_cost_usd(usage: Usage, settings: Settings) -> float | None:
     """Cost of one GPT turn, or None when prices are not configured."""
-    if not settings.cost_known:
+    if settings.openai_price_input_per_mtok is None or settings.openai_price_output_per_mtok is None:
         return None
-    assert settings.openai_price_input_per_mtok is not None and settings.openai_price_output_per_mtok is not None
     return (
         usage.input_tokens * settings.openai_price_input_per_mtok
         + usage.output_tokens * settings.openai_price_output_per_mtok
@@ -41,7 +40,8 @@ def turn_cost_usd(usage: Usage, settings: Settings) -> float | None:
 
 def turn_input_tokens(request: LLMRequest, run: Run) -> int:
     """The most input this GPT call can be billed for: everything stored at OpenAI so far, plus this request."""
-    size = len(json.dumps([request.instructions, request.input, request.tools], ensure_ascii=False).encode("utf-8"))
+    sent = request.full_input() if request.history and request.previous_response_id is None else request.input
+    size = len(json.dumps([request.instructions, sent, request.tools], ensure_ascii=False).encode("utf-8"))
     return run.context_tokens + size + _INPUT_OVERHEAD_TOKENS
 
 
@@ -52,7 +52,12 @@ def turn_ceiling_usd(request: LLMRequest, run: Run, settings: Settings) -> float
     A real GPT client cannot exist without that cap: `OpenAIResponsesClient` refuses to be built without
     OPENAI_MAX_OUTPUT_TOKENS (and with SDK retries), and `llm_config_problem` refuses a start, so the reserved
     output is the enforced one. Only scripted GPT (FakeLLM), which costs nothing, can run without a cap."""
-    return turn_cost_usd(Usage(input_tokens=turn_input_tokens(request, run), output_tokens=settings.openai_max_output_tokens or 0), settings) or 0.0
+    return turn_cost_usd(Usage(input_tokens=turn_input_tokens(request, run), output_tokens=(settings.openai_max_output_tokens or 0) * max(request.output_scale, 1)), settings) or 0.0
+
+
+def limit_left(run: Run, settings: Settings) -> LimitHit | None:
+    """The limit a reopened run would meet at once, or None when every limit leaves room to continue."""
+    return RunGuard(settings).before_llm(run, run.active_seconds) or RunGuard(settings).before_tool(run, run.active_seconds)
 
 
 class RunGuard:

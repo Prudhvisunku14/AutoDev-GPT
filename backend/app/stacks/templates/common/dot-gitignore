@@ -1,0 +1,53 @@
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+*.egg-info/
+.coverage
+htmlcov/
+
+# Node.js
+node_modules/
+.next/
+dist/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+
+# Builds, logs, local data
+build/
+*.log
+*.db
+*.sqlite
+*.sqlite3
+
+# Datasets and trained models are large: keep them outside Git
+data/
+models/
+artifacts/
+*.parquet
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.safetensors
+*.joblib
+*.pkl
+
+# Editors and systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

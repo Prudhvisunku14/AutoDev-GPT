@@ -27,9 +27,13 @@ from app.core.secret_store import EncryptedFileStore
 from app.core.sessions import CSRF_HEADER, SessionStore
 from app.evaluation.github_publish import PreviewStore
 from app.db.session import create_db_engine, create_session_factory, init_db
+from app.llm.models import ModelCatalog
+from app.llm.router import RoutingLLMClient
+from app.llm.wiring import build_router, routing_problem
 from app.orchestrator.fake_llm import FakeLLM
 from app.orchestrator.llm_client import LLMClient, OpenAIResponsesClient, llm_config_problem
 from app.orchestrator.loop import Orchestrator
+from app.orchestrator.run_control import mark_interrupted
 from app.orchestrator.run_manager import RunManager
 from app.orchestrator.start_policy import StartPolicy
 from app.orchestrator.state_machine import FULL_RUN_STATES, ORCHESTRATED_STATES
@@ -68,6 +72,7 @@ def create_app(
     settings: Settings | None = None,
     *,
     llm: LLMClient | None = None,
+    router: RoutingLLMClient | None = None,
     sandbox: SandboxRunner | None = None,
     coding: Selector | None = None,
     repositories: RepositorySource | None = None,
@@ -82,6 +87,9 @@ def create_app(
     """Build the app. `llm` replaces the OpenAI client (tests and the offline demo use FakeLLM). `gpt_label` names
     what `llm` really is in reports, for a real client wrapped in a guard (app/plan_cli.py). `start_policy` may refuse
     a start across runs, such as a session-wide spending cap (scripts/live_server.py).
+
+    `router` is the tiered router to share with the coding engine, so both see the same rate limits; without it, one is built
+    from the settings when LLM_ROUTING=tiered.
 
     `sandbox` enables the Docker sandbox tool. Without it no container is ever started, so
     tests never touch Docker. `coding`, which needs a sandbox, chooses who writes the code and lets
@@ -113,7 +121,7 @@ def create_app(
     register_phase2_tools(registry)
     if sandbox is not None:
         register_sandbox_tools(registry)
-    gpt_label = gpt_label or ("FakeLLM (scripted)" if llm is not None else "OpenAI Responses API")
+    gpt_label = gpt_label or ("FakeLLM (scripted)" if llm is not None else "tiered model router (OpenAI, Gemini)" if settings.llm_routing == "tiered" else "OpenAI Responses API")
     runtime: CodingRuntime | None = None
     candidates: WorkspaceFS | None = None
     if coding is not None:
@@ -143,7 +151,7 @@ def create_app(
     tool_catalog = ToolCatalog(load_facts(settings.tool_catalog_file))  # a malformed catalog stops the app here
     register_catalog_tools(registry, tool_catalog)
     executor = ToolExecutor(registry, PolicyEngine(), redactor, max_output_chars=settings.tool_output_max_chars)
-    llm_provider, llm_problem = _llm_wiring(settings, egress, llm)
+    llm_provider, llm_problem = _llm_wiring(settings, egress, llm, router)
     orchestrator = Orchestrator(
         settings=settings,
         session_factory=session_factory,
@@ -167,8 +175,14 @@ def create_app(
             _sweep_sandbox(sandbox)
         if runtime is not None:  # before any run can advance and report an interrupted call to GPT
             recover_attempts(runtime, settings, session_factory)
+        with session_factory.begin() as s:
+            interrupted = mark_interrupted(s, events)
+        if interrupted:
+            logger.warning("%d run(s) were interrupted by the last shutdown and can be resumed", len(interrupted))
         await run_manager.start()
         yield
+        if router is not None:
+            router.request_stop()  # ends a wait for a rate limit, so a shutdown is not held up by it
         await run_manager.stop()
         engine.dispose()
 
@@ -271,17 +285,23 @@ def _sweep_sandbox(sandbox: SandboxRunner) -> None:
 
 
 def _llm_wiring(
-    settings: Settings, egress: EgressPolicy, llm: LLMClient | None
+    settings: Settings, egress: EgressPolicy, llm: LLMClient | None, router: RoutingLLMClient | None = None
 ) -> tuple[Callable[[], LLMClient], Callable[[], str | None]]:
     """The OpenAI client is built on first use, so a missing key never blocks startup."""
     if llm is not None:
         return (lambda: llm), (lambda: None)
 
-    cache: list[LLMClient] = []
+    cache: list[LLMClient] = [router] if router is not None else []
+    tiered = settings.llm_routing == "tiered"
+    if tiered:
+        ModelCatalog.load(settings.models_file)  # a malformed catalog stops the app here, not in the middle of a run
 
     def provider() -> LLMClient:
         if not cache:
-            cache.append(OpenAIResponsesClient(settings))
+            cache.append(build_router(settings, egress) if tiered else OpenAIResponsesClient(settings))
         return cache[0]
+
+    if tiered:
+        return provider, (lambda: routing_problem(settings))
 
     return provider, (lambda: llm_config_problem(settings, egress))

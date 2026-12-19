@@ -71,6 +71,8 @@ class RunOut(BaseModel):
     pause_reason: str | None
     status_detail: str | None
     acceptance_sha256: str | None = None  # the frozen acceptance suite this run is judged by
+    cached_tokens: int = 0  # the part of tokens_in read from a provider's prompt cache
+    stopped_from: str | None = None  # set when a limit stopped the run: it can be started again once the limit is raised
 
 
 class RunListItem(RunOut):

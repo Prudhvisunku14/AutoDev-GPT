@@ -28,6 +28,14 @@ class UserConfig:
     # Where the prices came from: "typed" (the person entered or passed them), "default" (they pressed Enter on DevPilot's built-in
     # figures, which are what the OpenCode release lists, not an OpenAI-published rate), or None (a file from before this was recorded).
     prices_source: str | None = None
+    # single: one OpenAI model plans and OpenCode writes the code. tiered: each request goes to the cheapest capable model of
+    # config/models.yaml, on OpenAI, Gemini or both, and no OpenCode container is needed.
+    routing: str = "single"
+    gemini_free_tier: bool = True  # count Gemini's free-tier models as $0; false when the key's project has billing enabled
+
+    @property
+    def tiered(self) -> bool:
+        return self.routing == "tiered"
 
     @property
     def prices_set(self) -> bool:
@@ -61,6 +69,8 @@ def validate(config: UserConfig) -> UserConfig:
             _positive(value, name)
     if config.prices_source not in (None, "typed", "default"):
         raise ConfigError('prices_source must be "typed" or "default"')
+    if config.routing not in ("single", "tiered"):
+        raise ConfigError('routing must be "single" or "tiered"')
     if not 0 < config.run_cap_usd <= MAX_CAP_USD:
         raise ConfigError(f"run_cap_usd must be above 0 and at most {MAX_CAP_USD:.2f}")
     return config
@@ -73,14 +83,14 @@ def load(path: Path) -> UserConfig:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"{path} cannot be read: {exc}") from exc
-    known = {"model", "price_input_per_mtok", "price_output_per_mtok", "run_cap_usd", "output_dir", "prices_source"}
+    known = {"model", "price_input_per_mtok", "price_output_per_mtok", "run_cap_usd", "output_dir", "prices_source", "routing", "gemini_free_tier"}
     unknown = sorted(set(data) - known)
     if unknown:
         raise ConfigError(f"{path} has unknown settings: {', '.join(unknown)}")
     return validate(UserConfig(
         model=data.get("model"), price_input_per_mtok=data.get("price_input_per_mtok"), price_output_per_mtok=data.get("price_output_per_mtok"),
         run_cap_usd=float(data.get("run_cap_usd", DEFAULT_CAP_USD)), output_dir=data.get("output_dir"),
-        prices_source=data.get("prices_source"),
+        prices_source=data.get("prices_source"), routing=str(data.get("routing", "single")), gemini_free_tier=data.get("gemini_free_tier", True) is not False,
     ))  # fmt: skip
 
 
@@ -100,6 +110,9 @@ def save(path: Path, config: UserConfig) -> None:
     if config.prices_source is not None:
         lines.append(f"prices_source = {_quote(config.prices_source)}")
     lines.append(f"run_cap_usd = {config.run_cap_usd!r}")
+    lines.append(f"routing = {_quote(config.routing)}")
+    if not config.gemini_free_tier:
+        lines.append("gemini_free_tier = false")
     if config.output_dir is not None:
         lines.append(f"output_dir = {_quote(config.output_dir)}")
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -163,7 +163,7 @@ def test_with_no_tool_at_all_it_says_so() -> None:
 def test_planned_tools_are_reported_and_never_chosen() -> None:
     chooser = selector(option("real"), planned=PLANNED_TOOLS)
     selection = choose(chooser)
-    assert selection.provider == "real" and {"opencode_via_n8n", "gpt_writer"} <= set(selection.excluded)
+    assert selection.provider == "real" and {"opencode_via_n8n"} <= set(selection.excluded)
     assert all(p.status is ToolStatus.PLANNED for p in PLANNED_TOOLS)
 
 

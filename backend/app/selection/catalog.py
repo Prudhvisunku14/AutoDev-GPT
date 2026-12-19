@@ -11,8 +11,10 @@ the others are blocked before selection until their runtime images are built and
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
+from app.coding.model_writer import PROVIDER_NAME as WRITER_NAME
 from app.coding.simulated import PROVIDER_NAME as SIMULATED_NAME
 from app.selection.adaptive import AdaptiveSelector, EligibilityPolicy, ScoringConfig
 from app.selection.model import BUILD, REPAIR, ToolProfile, ToolStatus
@@ -47,7 +49,6 @@ _ATTEMPT_REQUESTS = 4
 
 PLANNED_TOOLS = (
     ToolProfile("opencode_via_n8n", ToolStatus.PLANNED, _ALL_CAPABILITIES, _DECLARED_STACKS, _KINDS, environment="planned"),
-    ToolProfile("gpt_writer", ToolStatus.PLANNED, _ALL_CAPABILITIES, _DECLARED_STACKS, _KINDS, environment="planned"),
 )
 
 
@@ -60,6 +61,11 @@ def opencode_profile(settings: Settings) -> ToolProfile:
         OPENCODE_NAME, ToolStatus.IMPLEMENTED, _ALL_CAPABILITIES, _SHOWN_STACKS, _KINDS, environment=DOCKER_INTERNAL, credentials=frozenset({OPENAI_KEY_NAME}), network=frozenset({OPENAI_HOST}),
         min_cost_usd=floor, min_tokens=_ATTEMPT_REQUESTS * _MEASURED_REQUEST_TOKENS + settings.gateway_max_output_tokens, memory_mb=_OPENCODE_MEMORY_MB,
     )  # fmt: skip
+
+
+def writer_profile(stacks: Iterable[str]) -> ToolProfile:
+    """The model writer: in-process, no credential of its own (the router holds the keys) and no measured quality yet."""
+    return ToolProfile(WRITER_NAME, ToolStatus.IMPLEMENTED, _ALL_CAPABILITIES, dict.fromkeys(stacks, 0.9), _KINDS, environment=IN_PROCESS, cost_usd=0.03, min_cost_usd=0.0, memory_mb=32)
 
 
 SIMULATED_PROFILE = ToolProfile(SIMULATED_NAME, ToolStatus.IMPLEMENTED, _ALL_CAPABILITIES, _DECLARED_STACKS, _KINDS, environment=IN_PROCESS, seconds=0.0, cost_usd=0.0, min_cost_usd=0.0, memory_mb=16)

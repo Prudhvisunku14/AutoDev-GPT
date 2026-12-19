@@ -33,7 +33,7 @@ dev = [
 include = ["app*", "edge*"]
 
 [tool.setuptools.package-data]
-app = ["py.typed", "stacks/*.yaml", "cli/Dockerfile.runtime"]
+app = ["py.typed", "stacks/*.yaml", "stacks/templates/**/*", "cli/Dockerfile.runtime"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

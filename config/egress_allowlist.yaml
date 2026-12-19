@@ -6,6 +6,7 @@
 components:
   backend:            # GPT orchestrator (Phase 2)
     - api.openai.com
+    - generativelanguage.googleapis.com  # Gemini, when LLM_ROUTING=tiered and GEMINI_API_KEY is set
     - 127.0.0.1:4096  # the local OpenCode server's API (Phase 4); loopback only
   opencode:           # OpenCode container (Phase 4)
     - api.openai.com

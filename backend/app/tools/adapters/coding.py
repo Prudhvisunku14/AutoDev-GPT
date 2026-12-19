@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from pydantic import Field, StringConstraints
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.coding.audit import Checkpoint, audit, take_snapshot
@@ -40,7 +40,8 @@ from app.config import Settings
 from app.db.models import TERMINAL_RUN_STATES, AcceptanceCriterion, CodingAttempt, PlanTask, Requirement, Run, RunState, ToolInvocation
 from app.orchestrator.budget import turn_cost_usd
 from app.orchestrator.llm_client import Usage
-from app.orchestrator.run_control import change_state, complete_run, end_run
+from app.llm.routing import coding_tier
+from app.orchestrator.run_control import change_state, complete_run, end_run, pause_run
 from app.recovery.diagnosis import AttemptSignal, FailureCategory, classify_attempt, classify_refusal, classify_verification
 from app.recovery.engine import REPAIRABLE, Action, Decision, decide_coding, decide_verification
 from app.recovery.policy import RecoveryConfig, RecoveryMemory, RecoveryState, ToolOptions, decide, longer_timeout
@@ -51,6 +52,7 @@ from app.sandbox.spec import ExecResult, ExecSpec, ExecStatus
 from app.selection.history import attempt_seconds, evidence_of, failed_in_run, failed_tools, last_attempt, load_history, record_attempt, repair_record, settle_verification
 from app.selection.model import BUILD, REPAIR, SelectionContext, task_category
 from app.selection.selector import NoProvider, Selector
+from app.stacks import templates
 from app.tools.adapters.repositories import imported_record
 from app.tools.adapters.workspace_fs import WorkspaceError, WorkspaceFS
 from app.tools.base import ErrorClass, ExternalStep, RecoveryInfo, RiskLevel, ToolArgs, ToolContext, ToolError, ToolSpec
@@ -59,7 +61,7 @@ from app.tools.registry import ToolRegistry
 from app.verification import acceptance, browser_acceptance
 from app.verification.backends import BackendResult, SingleStageBackend, VerificationBackend, WebsiteBackend, judge_website
 from app.verification.web import WEB_KINDS, WebVerifier
-from app.verification.recipes import VITEST_JSON, RecipeError, acceptance_spec, dependency_problems, judge_recipe, readiness, recipe_for, recipe_spec
+from app.verification.recipes import STAGES, VITEST_JSON, RecipeError, acceptance_spec, dependency_problems, judge_recipe, readiness, recipe_for, recipe_spec
 from app.verification.report import build_report
 from app.verification.results import Criterion, CriterionStatus, TestCounts, Verdict, VerificationResult, failure_kind, judge, judge_criteria
 
@@ -68,6 +70,7 @@ logger = logging.getLogger("devpilot.coding")
 LongText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 _FINISHED_TASK = "DONE"
 _FAILED_TASK = "FAILED"
+PROVIDER_PAUSE = "no model could answer; the attempt does not count"
 _RESTORABLE_ERRORS = (RestoreForbidden, OSError, ValueError)
 _SAME_TOOL = frozenset({Action.REPAIR.value, Action.RETRY.value, Action.RECONFIGURE.value})  # recovery chose to stay on the tool
 
@@ -169,7 +172,10 @@ def _begin_generate_code(runtime: CodingRuntime, ctx: ToolContext, args: Generat
     memory = RecoveryMemory.load(run.recovery_json)
     directive = memory if memory.applies_to(task.order) else RecoveryMemory()
     try:
+        fresh = not runtime.candidates.exists(run.id)
         root = runtime.candidates.open_or_create(run.id, ctx.workspace.project_dir(project.id))
+        if fresh:
+            _scaffold(runtime, ctx)
     except (CandidateError, WorkspaceError) as exc:
         raise ToolError(ErrorClass.POLICY_REFUSED, str(exc)) from exc
     before = take_snapshot(root)
@@ -188,6 +194,7 @@ def _begin_generate_code(runtime: CodingRuntime, ctx: ToolContext, args: Generat
         key=f"{run.id}:{task.order}", title=task.title, brief=brief, session_id=None, abort_first=False,
         max_tokens=min(ctx.settings.opencode_max_tokens_per_task, max(ctx.settings.run_max_tokens - spent, 1)),
         timeout_seconds=directive.timeout_seconds or ctx.settings.opencode_timeout_seconds, workspace=root,
+        tier=coding_tier(task.capability, json.loads(task.features_json or "{}").get("size", "medium"), failures=run.repairs + _failed_attempts(ctx.session, run.id, f"{run.id}:{task.order}")),
     )  # fmt: skip
     _record(ctx, "coding.started", {"task": task.order, "title": task.title, "provider": selection.provider, "files_before": len(before.files)})
     return _CodingPlan(
@@ -196,6 +203,25 @@ def _begin_generate_code(runtime: CodingRuntime, ctx: ToolContext, args: Generat
         recovers_from=directive.category or None, recovery_action=directive.action or None,
         folder=next((c["path"] for c in _components(ctx) if c["name"] and c["name"] == task.component), None),
     )  # fmt: skip
+
+
+def _scaffold(runtime: CodingRuntime, ctx: ToolContext) -> None:
+    """Each component's first files, from its stack's template: no model is paid to write a Dockerfile or a .gitignore. A file
+    the project already has is never replaced, and a project that starts from existing code gets none."""
+    if imported_record(ctx.session, ctx.run.id) is not None:
+        return
+    written: list[str] = []
+    for component in _components(ctx):
+        stack = ctx.catalog.get(component["stack"] or "")
+        if stack is None or stack.template is None:
+            continue
+        for rel, text in templates.render(stack.template, project_name=component["name"] or ctx.project.name).items():
+            path = f"{component['path']}/{rel}" if component["path"] else rel
+            if not (runtime.candidates.path(ctx.run.id) / path).exists():
+                runtime.candidates.fs.write_bytes(ctx.run.id, path, text.encode("utf-8"))
+                written.append(path)
+    if written:
+        _record(ctx, "project.scaffolded", {"files": written})
 
 
 def _money_left(ctx: ToolContext) -> float | None:
@@ -216,6 +242,7 @@ def _selection_context(ctx: ToolContext, capability: str, task_order: int, stack
 
 def _brief_input(ctx: ToolContext, task: PlanTask, args: GenerateCodeArgs, *, stack_id: str, language: str, files: list[str]) -> BriefInput:
     run = ctx.run
+    stack, recipe = ctx.catalog.get(stack_id), recipe_for(stack_id)
     refs = set(json.loads(task.requirement_refs_json))
     requirements = [(r.code, r.text) for r in ctx.session.scalars(select(Requirement).where(Requirement.run_id == run.id).order_by(Requirement.code)) if r.code in refs]
     criteria = [
@@ -226,7 +253,8 @@ def _brief_input(ctx: ToolContext, task: PlanTask, args: GenerateCodeArgs, *, st
     return BriefInput(
         task_order=task.order, total_tasks=total, title=task.title, description=task.description, capability=task.capability,
         requirements=requirements, criteria=criteria, stack_id=stack_id, language=language, instructions=args.instructions,
-        existing_files=files, last_failure=_last_failure(run), gap=_gap_brief(ctx),
+        existing_files=files, last_failure=_last_failure(run), gap=_gap_brief(ctx), notes=stack.notes or "" if stack is not None else "",
+        packages=recipe.runtime.provides if recipe is not None and stack is not None and stack.notes else (),
     )  # fmt: skip
 
 
@@ -404,15 +432,31 @@ def _finish_generate_code(runtime: CodingRuntime, ctx: ToolContext, plan: _Codin
         data["all_tasks_done"] = not _unfinished_tasks(ctx)
         return data
     task.status = _FAILED_TASK
-    used = ctx.session.scalar(
-        select(func.count()).select_from(CodingAttempt).where(CodingAttempt.run_id == run.id, CodingAttempt.task_key == plan.task.key, CodingAttempt.phase != AttemptPhase.KEPT)
-    ) or 0  # fmt: skip
+    if outcome.pause and not result.quarantined and not run.is_terminal:
+        # Nobody's fault but the provider's: the code so far is kept, nothing counts against the task, and the run can be resumed.
+        task.status = "PENDING"
+        ctx.session.execute(
+            update(CodingAttempt).where(CodingAttempt.run_id == run.id, CodingAttempt.call_id == plan.call_id).values(failure_reason=PROVIDER_PAUSE).execution_options(synchronize_session=False)
+        )
+        pause_run(ctx.session, run, ctx.events, reason="model_unavailable", detail=f"No model could write the code: {outcome.detail}")
+        data["next_step"] = "The run is paused. When it continues, call generate_code for this task again."
+        return data
+    used = _failed_attempts(ctx.session, run.id, plan.task.key)
     decision = _after_attempt(runtime, ctx, plan, result, task, used)
     data["recovery"] = _decided(ctx, decision, task=task.order)
     if decision.action is Action.STOP:
         keep_copy = result.quarantined or decision.category == FailureCategory.AMBIGUOUS_STATE
         _end_failed(runtime, ctx, outcome="quarantined" if result.quarantined else "coding_failed", detail=f"{decision.reason}: {outcome.detail}", keep_copy=keep_copy)
     return data
+
+
+def _failed_attempts(session: Session, run_id: str, task_key: str) -> int:
+    """This task's attempts that were not kept, without those that only met an unavailable model."""
+    return session.scalar(
+        select(func.count()).select_from(CodingAttempt).where(
+            CodingAttempt.run_id == run_id, CodingAttempt.task_key == task_key, CodingAttempt.phase != AttemptPhase.KEPT, func.coalesce(CodingAttempt.failure_reason, "") != PROVIDER_PAUSE
+        )
+    ) or 0  # fmt: skip
 
 
 # --- Components and verification readiness -------------------------------------------------------
@@ -470,10 +514,13 @@ def _begin_components_submit(runtime: CodingRuntime, ctx: ToolContext, args: Sub
     blocked = _verification_blocked(ctx)
     for c in components:
         recipe = recipe_for(c["stack"])
-        blocked += [{"component": c["name"], "stack": c["stack"], "reason": why} for why in (dependency_problems(recipe, files, c["path"]) if recipe else [])]
+        blocked += [{"component": c["name"], "stack": c["stack"], "reason": why} for why in (dependency_problems(recipe, files, c["path"]) if recipe and recipe.result_format != STAGES else [])]
     suite = _frozen_suite(runtime, ctx)
     if suite is not None:
         blocked += _acceptance_blocked(suite, components)
+    missing = [f"{c['name'] or 'the project'}: {why}" for c in components if (r := recipe_for(c["stack"])) is not None and r.result_format == STAGES for why in dependency_problems(r, files, c["path"])]
+    if missing and not blocked:  # the code can be changed to fit the runtime, so this goes back to be fixed instead of ending the run
+        raise ToolError(ErrorClass.VALIDATION_FAILED, "the project needs packages its test runtime does not have. Call generate_code to use the available ones or the standard library instead, then submit again", missing)
     if blocked:
         why = "; ".join(f"{b['component']} ({b['stack']}): {b['reason']}" for b in blocked)
         raise ToolError(ErrorClass.POLICY_REFUSED, f"verification is blocked: {why}", [b["reason"] for b in blocked], after_rollback=partial(_stop_blocked, runtime, ctx, blocked))
@@ -511,7 +558,7 @@ def _judge_components(ctx: ToolContext, plan: _VerifyPlan, verified: _Verified) 
     judged = judge_criteria(plan.criteria, counts)
     lead = next((v for _, v in parts if v.verdict is Verdict.NOT_RUN), None) or next((v for _, v in parts if v.verdict is Verdict.FAILED), parts[0][1])
     unproved = [c.code for c in judged if c.priority == "MUST" and c.status is not CriterionStatus.PASSED]
-    failing = [f"{name}: {v.reason}" for name, v in parts if v.verdict is not Verdict.PASSED]
+    failing = [f"{name or 'the project'}: {v.reason}" for name, v in parts if v.verdict is not Verdict.PASSED]
     verdict = Verdict.NOT_RUN if lead.verdict is Verdict.NOT_RUN else Verdict.FAILED if failing or unproved else Verdict.PASSED
     reason = "; ".join(failing) or (f"no passing test proves {', '.join(unproved)}" if unproved else "every component's tests and every MUST criterion passed")
     return VerificationResult(verdict, reason, lead.exec_status, lead.exit_code, counts, judged, lead.output_tail, lead.container, sum(v.duration_ms for _, v in parts), lead.cleanup, plan.digest)
@@ -626,7 +673,8 @@ class _Verified:
 
 
 def _begin_submit(runtime: CodingRuntime, ctx: ToolContext, args: SubmitImplementationArgs) -> _VerifyPlan:
-    if any(c["name"] for c in _components(ctx)):
+    whole = recipe_for(ctx.project.stack or "")
+    if any(c["name"] for c in _components(ctx)) or (whole is not None and whole.whole_project):
         return _begin_components_submit(runtime, ctx, args)
     if ctx.project.stack in WEB_KINDS:
         return _begin_website_submit(runtime, ctx, args)
@@ -1051,7 +1099,8 @@ def recover_attempts(runtime: CodingRuntime, settings: Settings, sessions: sessi
                 logger.exception("restoring run %s after a restart failed", record.run_id)
         finished.append(guard.record)
     with sessions() as s:
-        active = set(s.scalars(select(Run.id).where(Run.state.not_in(TERMINAL_RUN_STATES))))
+        # Runs still going, and runs a limit stopped: their code is kept, because they can be reopened with a higher limit.
+        active = set(s.scalars(select(Run.id).where(or_(Run.state.not_in(TERMINAL_RUN_STATES), Run.stopped_from.is_not(None)))))
         quarantined = set(s.scalars(select(CodingAttempt.run_id).where(CodingAttempt.phase == AttemptPhase.QUARANTINED)))
     runtime.candidates.sweep(active | quarantined)
     if not quarantined:

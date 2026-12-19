@@ -34,6 +34,7 @@ def make_settings(tmp_path: Path, **overrides: object) -> Settings:
         # What a real backend must set (llm_client.spend_bound_problem): an output cap the budget reserves, and no SDK retries.
         "openai_max_output_tokens": 4_000,
         "openai_max_retries": 0,
+        "llm_transient_retries": 0,  # tests script one failure at a time; tests of the retry turn it on
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)  # type: ignore[arg-type]

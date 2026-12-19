@@ -128,6 +128,8 @@ def test_the_guard_is_given_no_credential(name: str) -> None:
 
 def test_a_process_that_ended_is_seen_and_one_that_runs_is_not() -> None:
     quick = subprocess.Popen([sys.executable, "-c", "pass"])
+    if sys.platform != "win32":
+        quick.wait()  # a POSIX child that ended keeps its pid until its parent collects it
     assert wait_for_exit(quick.pid, 20) is True
     quick.wait()
     slow = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])

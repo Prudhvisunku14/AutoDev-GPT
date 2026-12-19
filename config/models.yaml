@@ -1,0 +1,28 @@
+# Models DevPilot may call when LLM_ROUTING=tiered, cheapest capable tier first.
+#
+# A request goes to the first model of its tier whose provider has a key and is not cooling down, then falls back to the
+# next one. Prices are USD per 1M tokens (Standard, short context) and are what the spending cap is enforced with:
+# check them against your own pricing pages, because a price that is too low here lets a run spend more than you approved.
+#
+# Checked 2026-12-19:
+#   OpenAI   https://developers.openai.com/api/docs/pricing
+#   Gemini   https://ai.google.dev/gemini-api/docs/pricing and .../whats-new-gemini-3.8
+#
+# cache_write: OpenAI bills writing to its prompt cache at 1.25x input. Uncached input is budgeted and counted at that rate,
+#              so the recorded cost is an upper bound.
+# free_tier:   the model can be used on Gemini's free tier. With GEMINI_FREE_TIER=true such calls count as $0.
+#              Google uses free-tier content to improve its products: do not send private code through it.
+# max_output:  the most output one call may produce, including thinking. It is sent with the call and is what is reserved.
+# reasoning:   OpenAI reasoning effort, or Gemini thinking level. Omit it for the model's default.
+
+tiers:
+  1:  # cheap or free: file trees, boilerplate, commit messages, summaries, docstrings, simple edits
+    - {provider: gemini, model: gemini-3.5-flash-lite, input: 0.30, output: 2.50, free_tier: true, max_output: 8000}
+    - {provider: openai, model: gpt-6-luna, input: 0.10, cached_input: 0.01, cache_write: 0.125, output: 0.50, max_output: 8000, reasoning: low}
+  2:  # features, unit tests, components, API routes, routine debugging
+    # The introductory price ($0.75 / $3.75) ends on 2026-12-31; the standard price is used so the cap still holds afterwards.
+    - {provider: gemini, model: gemini-3.8-flash, input: 1.50, output: 7.50, free_tier: true, max_output: 16000, reasoning: low}
+    - {provider: openai, model: gpt-6.1-terra, input: 1.00, cached_input: 0.05, cache_write: 1.25, output: 5.00, max_output: 12000, reasoning: low}
+  3:  # architecture, hard algorithms, bugs that survived two attempts
+    - {provider: openai, model: gpt-6.2-sol, input: 2.00, cached_input: 0.10, cache_write: 2.50, output: 10.00, max_output: 12000, reasoning: medium}
+    - {provider: gemini, model: gemini-3.1-pro-preview, input: 2.00, cached_input: 0.20, output: 12.00, max_output: 12000, max_input: 200000}

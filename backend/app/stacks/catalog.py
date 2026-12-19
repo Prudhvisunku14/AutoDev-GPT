@@ -28,6 +28,8 @@ class StackEntry(BaseModel):
     test_methods: tuple[TestMethod, ...] = Field(min_length=1)
     # The approved sandbox command that runs this stack's tests. None: nothing can verify it yet.
     test_command: str | None = None
+    template: str | None = None  # a folder of app/stacks/templates: the project's first files, written without a model
+    notes: str | None = None  # what the coding engine must know to write code this stack's runtime can verify
 
 
 class StackCatalog:
@@ -58,9 +60,12 @@ class StackCatalog:
         return sorted(self._entries)
 
     def describe(self) -> str:
-        """Plain-text list for the planning prompt."""
+        """Plain-text list for the planning prompt. Readiness is this backend's own, now: a static website, for one, has no
+        test command in the catalog and is still buildable once its verifier is approved."""
+        from app.verification.recipes import readiness  # here: recipes reads the sandbox policy, which this module must not need
+
         return "\n".join(
             f"- {e.id}: {e.description} (language: {e.language}; verification methods: {', '.join(e.test_methods)}; "
-            f"can be built and tested now: {'yes' if e.test_command else 'no'})"
+            f"can be built and tested now: {'yes' if readiness(e.id)[0] else 'no'})"
             for e in sorted(self._entries.values(), key=lambda e: e.id)
         )

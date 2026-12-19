@@ -89,3 +89,18 @@ def test_input_is_not_mutated() -> None:
     data = {"password": "pw", "list": ["sk-" + "q" * 30]}
     Redactor().redact(data)
     assert data == {"password": "pw", "list": ["sk-" + "q" * 30]}
+
+
+@pytest.mark.parametrize(
+    "secret",
+    ["AIza" + "Sy" + "B" * 33, "AKIA" + "ABCDEFGH" * 2, "hf_" + "a" * 34, "xoxb-" + "1" * 24, "sk_live_" + "a" * 24, "glpat-" + "b" * 20, "npm_" + "c" * 36,
+     "postgresql://app:" + "Tr0ub4dor" + "@prod.example.com:5432/app"],
+)  # fmt: skip
+def test_other_providers_credentials_are_recognised_without_being_configured(secret: str) -> None:
+    text = f'KEY = "{secret}"'
+    assert Redactor().contains_secret(text) and secret not in Redactor().redact_text(text)
+
+
+@pytest.mark.parametrize("text", ["GEMINI_API_KEY=", "AIza is a prefix", "postgresql://postgres:postgres@localhost:5432/app", "postgresql://app:${DB_PASSWORD}@db:5432/app", "redis://localhost:6379", "AKIAshort"])
+def test_placeholders_and_local_development_urls_are_not_credentials(text: str) -> None:
+    assert not Redactor().contains_secret(text)

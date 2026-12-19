@@ -30,11 +30,14 @@ from app.cli.paths import Paths
 from app.cli.userconfig import UserConfig
 from app.config import Settings
 
-# What the verified builds ran under (scripts/live_build.py), except the per-build cap, which the user approves.
+# Per-call limits are what the verified builds ran under (scripts/live_build.py). The whole-run limits leave room for a plan of
+# any size the gates accept: each task takes a turn and a tool call, and so does each gate, test run and repair. Twelve of each,
+# the earlier value, stopped every plan of more than seven tasks however little it had spent. The approved dollar cap, checked
+# before every request, is what bounds a build.
 LIMITS: dict[str, Any] = {
-    "openai_max_output_tokens": 3_000, "openai_max_retries": 0, "run_max_tokens": 300_000, "max_turns": 12, "max_tool_calls": 12,
-    "run_wall_clock_seconds": 1_200.0, "opencode_max_tokens_per_task": 200_000, "opencode_max_attempts_per_task": 2,
-    "opencode_timeout_seconds": 300.0, "max_repair_attempts": 1, "gateway_max_requests_per_task": 15, "gateway_max_output_tokens": 4_000,
+    "openai_max_output_tokens": 3_000, "openai_max_retries": 0, "run_max_tokens": 1_500_000, "max_turns": 80, "max_tool_calls": 100,
+    "run_wall_clock_seconds": 5_400.0, "opencode_max_tokens_per_task": 200_000, "opencode_max_attempts_per_task": 3,
+    "opencode_timeout_seconds": 300.0, "max_repair_attempts": 3, "gateway_max_requests_per_task": 15, "gateway_max_output_tokens": 4_000,
 }  # fmt: skip
 GUARD_MARGIN_SECONDS = 300.0
 CAPABILITIES = frozenset({"code_generation", "test_generation", "documentation"})

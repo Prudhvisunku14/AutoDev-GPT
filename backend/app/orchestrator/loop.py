@@ -45,6 +45,8 @@ from app.db.models import (
     ToolInvocation,
     utcnow,
 )
+from app.llm import transcript
+from app.llm.routing import orchestration_tier
 from app.orchestrator import prompts
 from app.orchestrator.budget import LimitHit, RunGuard, turn_ceiling_usd, turn_cost_usd, turn_input_tokens
 from app.orchestrator.llm_client import LLMClient, LLMError, LLMErrorKind, LLMRequest, LLMResponse
@@ -64,6 +66,10 @@ from app.tools.registry import ToolRegistry
 logger = logging.getLogger("devpilot.orchestrator")
 
 LLMProvider = Callable[[], LLMClient]
+# Failures worth sending again: nothing is wrong with the request, the key or the account.
+_TRANSIENT = frozenset({LLMErrorKind.TRANSIENT, LLMErrorKind.TIMEOUT})
+_RETRY_SECONDS = (2.0, 8.0, 20.0)
+MAX_CUT_OFFS = 2  # answers in a row cut off at the output cap: the cap is doubled each time, then the run pauses
 _EVENT_TEXT_LIMIT = 500
 # Refused before any work began, so these cannot have been billed. Anything else may have been.
 _NOT_BILLED = frozenset({LLMErrorKind.AUTH, LLMErrorKind.QUOTA, LLMErrorKind.RATE_LIMIT, LLMErrorKind.MODEL_NOT_FOUND, LLMErrorKind.BAD_REQUEST, LLMErrorKind.CONFIG, LLMErrorKind.STOPPED})
@@ -102,6 +108,7 @@ class Orchestrator:
         self._orchestrated = orchestrated_states
         self._guard = RunGuard(settings)
         self._stop = threading.Event()
+        self._retry_seconds = _RETRY_SECONDS
 
     def request_stop(self) -> None:
         """Ask a running `advance` to pause at its next checkpoint (backend shutdown)."""
@@ -111,6 +118,7 @@ class Orchestrator:
 
     def advance(self, run_id: str) -> None:
         session_start = time.monotonic()
+        failures = 0  # network errors and timeouts in a row
         try:
             if not self._prepare(run_id):
                 return
@@ -131,8 +139,13 @@ class Orchestrator:
                 try:
                     response = self._llm_provider().create(request)
                 except LLMError as exc:
+                    if exc.kind in _TRANSIENT and failures < self._settings.llm_transient_retries and self._charge_failed_call(run_id, exc):
+                        self._stop.wait(self._retry_seconds[min(failures, len(self._retry_seconds) - 1)])
+                        failures += 1
+                        continue
                     self._on_llm_error(run_id, exc)
                     return
+                failures = 0
                 if not self._record_response(run_id, response, delivered_ids):
                     return
         except Exception:
@@ -344,13 +357,15 @@ class Orchestrator:
             items: list[dict[str, Any]] = [
                 {"type": "function_call_output", "call_id": inv.call_id, "output": inv.output_json or "{}"} for inv in outputs
             ]
-            messages: list[str] = json.loads(run.pending_messages_json or "[]")
+            pending: list[str] = json.loads(run.pending_messages_json or "[]")
+            messages = list(pending)
+            project = s.get(Project, run.project_id)
+            assert project is not None
+            checked = latest_check(s, project.id)
+            resources = for_gpt(checked["resources"]) if checked and checked.get("resources") else None
+            first = prompts.initial_message(project.name, project.requirement_text, resources)
             if run.last_response_id is None:
-                project = s.get(Project, run.project_id)
-                assert project is not None
-                checked = latest_check(s, project.id)
-                resources = for_gpt(checked["resources"]) if checked and checked.get("resources") else None
-                messages.insert(0, prompts.initial_message(project.name, project.requirement_text, resources))
+                messages.insert(0, first)
             if not items and not messages:
                 messages.append(prompts.continue_message(run.state))
             items.extend({"role": "user", "content": m} for m in messages)
@@ -360,21 +375,25 @@ class Orchestrator:
                 for r in s.scalars(select(Requirement).where(Requirement.run_id == run_id).order_by(Requirement.code))
             ]
             tasks = [(t.order, t.title, t.status) for t in s.scalars(select(PlanTask).where(PlanTask.run_id == run_id).order_by(PlanTask.order))]
-            project_stack = s.get(Project, run.project_id).stack  # type: ignore[union-attr]
             request = LLMRequest(
                 instructions=prompts.instructions_for(
                     run.state,
                     catalog=self._catalog,
                     requirements=requirements,
-                    stack=self._catalog.get(project_stack or ""),
+                    stack=self._catalog.get(project.stack or ""),
                     tasks=tasks,
                 ),
                 input=items,
                 tools=self._registry.schemas_for(run.state),
                 previous_response_id=run.last_response_id,
+                history=transcript.build(s, run, first),
+                messages=tuple(pending),
+                tier=orchestration_tier(run.state, requirements=len(requirements), failures=self._rejections(s, run), repairs=run.repairs),
+                output_scale=2**run.cut_offs,
+                budget_usd=max(self._settings.run_budget_usd - run.cost_usd, 0.0),
+                cache_key=f"devpilot-{run.id}",
             )
-            ceiling = turn_ceiling_usd(request, run, self._settings)
-            hit = self._guard.before_send(run, ceiling, turn_input_tokens(request, run))
+            hit, ceiling = self._reserve(request, run)
             if hit is not None:
                 self._stop_run(s, run, hit)
                 return None
@@ -386,6 +405,7 @@ class Orchestrator:
                 {
                     "turn": run.turns + 1,
                     "state": run.state,
+                    "tier": request.tier,
                     "tools": [t["name"] for t in request.tools],
                     "function_outputs": len(outputs),
                     "messages": len(messages),
@@ -397,17 +417,21 @@ class Orchestrator:
         with self._sessions.begin() as s:
             run = s.get(Run, run_id)
             assert run is not None
-            cost = turn_cost_usd(response.usage, self._settings) if run.cost_known else None
+            cost = response.cost_usd if response.cost_usd is not None else turn_cost_usd(response.usage, self._settings) if run.cost_known else None
             if cost is not None:
                 run.cost_usd += cost
             run.reserved_usd = 0.0
             run.tokens_in += response.usage.input_tokens
             run.tokens_out += response.usage.output_tokens
+            run.cached_tokens += response.usage.cached_input_tokens
             if run.is_terminal or run.state is RunState.AWAITING_APPROVAL:
                 self._record(s, run, "llm.response_discarded", {"response_id": response.id, "state": run.state})
                 return False
 
             run.turns += 1
+            if response.cut_off:
+                return self._on_cut_off(s, run, response, cost)
+            run.cut_offs = 0
             run.context_tokens = response.usage.input_tokens + response.usage.output_tokens
             run.last_response_id = response.id
             run.pending_messages_json = None
@@ -429,6 +453,7 @@ class Orchestrator:
                     "input_tokens": response.usage.input_tokens,
                     "output_tokens": response.usage.output_tokens,
                     "cost_usd": cost,
+                    **_model_facts(response),
                     "text": response.text[:_EVENT_TEXT_LIMIT] or None,
                 },
             )
@@ -484,6 +509,63 @@ class Orchestrator:
             return True
 
     # --- Helpers -------------------------------------------------------------------
+
+    def _reserve(self, request: LLMRequest, run: Run) -> tuple[LimitHit | None, float]:
+        """The most this call can cost, saved before the send. A router prices its own models; otherwise the settings' prices do."""
+        ceiling_of = getattr(self._client_or_none(), "ceiling_usd", None)
+        if ceiling_of is None:
+            ceiling = turn_ceiling_usd(request, run, self._settings)
+            return self._guard.before_send(run, ceiling, turn_input_tokens(request, run)), ceiling
+        found = ceiling_of(request)
+        if found is None:
+            return LimitHit("budget_limit", f"RUN_BUDGET_USD={self._settings.run_budget_usd:.2f}: ${run.cost_usd:.4f} is spent, and what is left cannot pay for another model call"), 0.0
+        return None, found
+
+    def _client_or_none(self) -> LLMClient | None:
+        try:
+            return self._llm_provider()
+        except LLMError:  # reported by the send itself, where it is recorded and the run pauses
+            return None
+
+    def _rejections(self, s: Session, run: Run) -> int:
+        """Tool calls refused in a row in the current state: what moves the next request to a stronger model."""
+        state = run.state.value
+        count = 0
+        for ok, at in s.execute(select(ToolInvocation.ok, ToolInvocation.state_at_call).where(ToolInvocation.run_id == run.id).order_by(ToolInvocation.seq.desc()).limit(10)):
+            if ok is not False or at != state:
+                break
+            count += 1
+        return count
+
+    def _on_cut_off(self, s: Session, run: Run, response: LLMResponse, cost: float | None) -> bool:
+        """The answer hit its output cap. Nothing in it is used: a half-written call would only be refused, and continuing from
+        it would fail. The same request goes out again with twice the room, within the budget, and only a few times."""
+        run.cut_offs += 1
+        self._record(s, run, "llm.cut_off", {"times": run.cut_offs, "output_tokens": response.usage.output_tokens, "cost_usd": cost, **_model_facts(response)})
+        if run.cut_offs <= MAX_CUT_OFFS:
+            return True
+        run.cut_offs = 0
+        pause_run(s, run, self._events, reason="output_limit",
+                  detail=f"The model's answer was cut off {MAX_CUT_OFFS + 1} times at its output limit. Raise OPENAI_MAX_OUTPUT_TOKENS (or max_output in config/models.yaml), or describe a smaller project, then resume.")  # fmt: skip
+        return False
+
+    def _charge_failed_call(self, run_id: str, exc: LLMError) -> bool:
+        """Count a call that failed on the way, before it is sent again. False when the run ended meanwhile."""
+        with self._sessions.begin() as s:
+            run = s.get(Run, run_id)
+            assert run is not None
+            self._settle_failed(run, exc)
+            self._record(s, run, "llm.retry", {"kind": exc.kind, "message": self._redactor.redact_text(exc.message), **exc.facts()})
+            return not run.is_terminal and run.state is not RunState.AWAITING_APPROVAL
+
+    def _settle_failed(self, run: Run, exc: LLMError) -> None:
+        if exc.charged_usd is not None:  # a router knows what its failed calls may have cost
+            run.cost_usd += exc.charged_usd
+            run.reserved_usd = 0.0
+        elif exc.kind in _NOT_BILLED:
+            run.reserved_usd = 0.0
+        else:
+            self._charge_reservation(run)
 
     def _request_approval(self, s: Session, run: Run, inv: ToolInvocation, prepared: PreparedCall) -> None:
         kind = ApprovalKind.HUMAN_INPUT if prepared.decision is Decision.ASK_HUMAN else ApprovalKind.TOOL
@@ -559,10 +641,7 @@ class Orchestrator:
         with self._sessions.begin() as s:
             run = s.get(Run, run_id)
             assert run is not None
-            if exc.kind in _NOT_BILLED:
-                run.reserved_usd = 0.0
-            else:
-                self._charge_reservation(run)
+            self._settle_failed(run, exc)
             if exc.kind is LLMErrorKind.STOPPED:
                 self._record(s, run, "llm.stopped", {"message": message})
                 if not run.is_terminal and run.state is not RunState.AWAITING_APPROVAL:
@@ -571,7 +650,9 @@ class Orchestrator:
             self._record(s, run, "llm.error", {"kind": exc.kind, "message": message, "resumable": exc.resumable, **exc.facts()})
             if run.is_terminal or run.state is RunState.AWAITING_APPROVAL:
                 return
-            if exc.resumable:
+            if exc.kind is LLMErrorKind.BUDGET:
+                self._stop_run(s, run, LimitHit("budget_limit", message))
+            elif exc.resumable:
                 pause_run(s, run, self._events, reason=f"llm_error:{exc.kind.lower()}", detail=message)
             else:
                 end_run(s, run, RunState.FAILED, self._events, outcome="llm_error", detail=message, reason=exc.kind)
@@ -615,6 +696,13 @@ class Orchestrator:
 
     def _record(self, s: Session, run: Run, type: str, payload: dict[str, Any]) -> None:
         self._events.record(s, project_id=run.project_id, run_id=run.id, type=type, payload=payload)
+
+
+def _model_facts(response: LLMResponse) -> dict[str, Any]:
+    """Live telemetry: which model answered, how much of the input came from its cache, and what was tried first."""
+    found = {"model": response.model, "provider": response.provider, "tier": response.tier, "cached_input_tokens": response.usage.cached_input_tokens or None,
+             "tried_first": list(response.attempts) or None}  # fmt: skip
+    return {k: v for k, v in found.items() if v is not None}
 
 
 def _is_json(text: str) -> bool:

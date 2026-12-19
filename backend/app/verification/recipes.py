@@ -30,13 +30,17 @@ import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from app.config import Settings
-from app.sandbox.policy import APPROVED_COMMANDS, Limits, SandboxPolicyError, approved_image, build_job, valid_reference
+from app.sandbox.policy import APPROVED_COMMANDS, APPROVED_IMAGES, Limits, SandboxPolicyError, approve_local_image, approved_image, build_job, valid_reference
 from app.sandbox.spec import WORKSPACE_TARGET, ExecResult, ExecSpec, ExecStatus
 from app.verification.results import TestCounts, Verdict, VerificationResult, parse_unittest, title_name
 
-UNITTEST, PYTEST, VITEST_JSON = "unittest-verbose", "pytest-verbose", "vitest-json"
+UNITTEST, PYTEST, VITEST_JSON, STAGES = "unittest-verbose", "pytest-verbose", "vitest-json", "devpilot-stages"
+STAGE_MARKER = "DEVPILOT-STAGES "
+STAGE_RUNNER = "/opt/verify/stage_runner.py"  # backend/sandbox_images/common/stage_runner.py, in each of its images
+IMAGES_DIR = Path(__file__).resolve().parents[2] / "sandbox_images"
 FOLDER = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 SLOT = "{folder}"  # stands for /workspace/<component> in a recipe's arguments, filled only with a checked folder
 PYTEST_CONFIG = "/opt/verify/pytest.ini"  # backend/sandbox_images/verify-fastapi/pytest.ini, in the image
@@ -57,6 +61,9 @@ class Runtime:
     pids: int
     timeout_seconds: float
     network: str = "none"
+    tmp_mb: int | None = None  # a larger /tmp, for a runtime that builds the project there
+    tmp_exec: bool = False  # programs may run from /tmp: only for runtimes that compile them
+    open_files: int | None = None
 
     def __post_init__(self) -> None:
         if not valid_reference(self.image):
@@ -83,6 +90,8 @@ class Recipe:
     acceptance: str  # how the evaluator's frozen suite runs for this stack
     folder_args: tuple[str, ...] = (SLOT,)  # appended to argv, with SLOT filled by the checked component folder
     acceptance_job: tuple[str, tuple[str, ...]] | None = None  # (command, argv) for the evaluator's suite in this runtime
+    whole_project: bool = False  # it may also verify a project that is one component, at its root
+    image_folder: str | None = None  # backend/sandbox_images/<folder>, which `devpilot setup --stack` builds
 
 
 _COMMON_FAILURES = ("a non-zero exit code", "no test ran", "output the parser cannot read", "the time, memory, output or process limit", "a dependency the runtime does not provide")
@@ -98,6 +107,7 @@ RECIPES: dict[str, Recipe] = {
         Runtime("devpilot/verify-fastapi:1", False, ("fastapi", "starlette", "pydantic", "httpx", "anyio", "uvicorn", "pytest", "python-dotenv"), "1g", 1.0, 256, 180.0),
         _COMMON_FAILURES, "python -I -B -m unittest in the same image, so the evaluator's tests can import FastAPI's TestClient",
         folder_args=(f"--rootdir={SLOT}", f"--confcutdir={SLOT}", f"--override-ini=pythonpath={SLOT}", SLOT), acceptance_job=_PYTHON_ACCEPTANCE,
+        whole_project=True, image_folder="verify-fastapi",
     ),
     # Asks for more than the settings' defaults (1g, 1 CPU, 256 processes), so it gets the defaults until a person decides
     # otherwise, after measuring on Docker (docs/DOCKER_READINESS.md §4.1).
@@ -109,6 +119,65 @@ RECIPES: dict[str, Recipe] = {
         acceptance_job=("react-acceptance", ("node", VITEST_RUNNER, SLOT, "--acceptance")),
     ),
 }  # fmt: skip
+
+
+_STAGE_FAILURES = ("a failed lint, type-check, build or notebook stage", *_COMMON_FAILURES)
+
+
+def _package_names(folder: str) -> tuple[str, ...]:
+    """What an image really installs, read from the same pinned file its Dockerfile uses, so the two cannot drift apart."""
+    root = IMAGES_DIR / folder
+    if (root / "package.json").is_file():
+        return tuple(sorted(json.loads((root / "package.json").read_text(encoding="utf-8"))["dependencies"]))
+    if not (root / "requirements.txt").is_file():  # an installation without the image sources: nothing can be built from it either
+        return ()
+    lines = (root / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    return tuple(sorted(line.split("==")[0].lower() for line in lines if "==" in line and not line.startswith("#")))
+
+
+def _staged(stack: str, profile: str, image: str, manifest: str | None, provides: tuple[str, ...], *, memory: str = "2g", cpus: float = 2.0, pids: int = 512, seconds: float = 600.0,
+            tmp_mb: int = 512, tmp_exec: bool = False) -> Recipe:  # fmt: skip
+    """A stack verified by the shared stage runner: lint, type-check, build, then its tests."""
+    python = profile == "python"
+    return Recipe(
+        f"{stack}-stages", stack, ("python3", "-I", STAGE_RUNNER, profile), True, STAGES, manifest,
+        Runtime(f"devpilot/{image}:1", False, provides, memory, cpus, pids, seconds, tmp_mb=tmp_mb, tmp_exec=tmp_exec, open_files=4_096), _STAGE_FAILURES,
+        "python -I -B -m unittest in the same image" if python else "none: an evaluator's Python suite needs a Python stack",
+        acceptance_job=_PYTHON_ACCEPTANCE if python else None, whole_project=True, image_folder=image,
+    )  # fmt: skip
+
+
+RECIPES |= {
+    "python-app": _staged("python-app", "python", "verify-python", "requirements.txt", _package_names("verify-python"), memory="1g"),
+    "python-ml": _staged("python-ml", "python", "verify-ml", "requirements.txt", _package_names("verify-ml")),
+    "python-dl": _staged("python-dl", "python", "verify-dl", "requirements.txt", (*_package_names("verify-ml"), "torch", "torchvision"), memory="3g", tmp_mb=1_024),
+    "python-rag": _staged("python-rag", "python", "verify-rag", "requirements.txt", _package_names("verify-rag")),
+    "node-app": _staged("node-app", "node", "verify-node", "package.json", _package_names("verify-node"), memory="1g"),
+    "next-app": _staged("next-app", "next", "verify-next", "package.json", _package_names("verify-next"), memory="3g", tmp_mb=1_024),
+    "cpp-cmake": _staged("cpp-cmake", "cpp", "verify-cpp", None, ("the C and C++ standard libraries",), memory="1g", tmp_exec=True),
+}
+# Runtimes built and self-tested on this computer, by stack: the image's full ID. Empty until app/cli/stackruntime.py loads them.
+_LOCAL_RUNTIMES: dict[str, str] = {}
+
+
+def approve_runtime(stack: str, image_id: str) -> None:
+    """Use this exact image for the stack in this process. Only for an image that passed its self-test here."""
+    recipe = RECIPES.get(stack)
+    if recipe is None or recipe.image_folder is None:
+        raise RecipeError(f"{stack} has no runtime that can be built here")
+    approve_local_image(f"local-{stack}", image_id)
+    _LOCAL_RUNTIMES[stack] = image_id
+
+
+def forget_local_runtimes() -> None:
+    for stack in list(_LOCAL_RUNTIMES):
+        APPROVED_IMAGES.pop(f"local-{stack}", None)
+        del _LOCAL_RUNTIMES[stack]
+
+
+def image_of(recipe: Recipe) -> str:
+    """The image a job uses: the one approved on this computer, or the recipe's own reference."""
+    return _LOCAL_RUNTIMES.get(recipe.stack, recipe.runtime.image)
 
 
 def recipe_for(stack: str) -> Recipe | None:
@@ -144,10 +213,13 @@ def readiness(stack: str) -> tuple[bool, str]:
     if stack in WEB_STACKS:
         return _web_readiness(stack)
     recipe = RECIPES.get(stack)
+    if stack in _LOCAL_RUNTIMES and recipe is not None:
+        return True, f"{recipe.name} runs in {recipe.runtime.image}, built and self-tested on this computer"
     if recipe is None:
         return False, f"no verification recipe exists for stack {stack}"
     if not recipe.runtime.approved:
-        return False, f"the {recipe.name} recipe needs the {recipe.runtime.image} runtime, which is defined but not built or approved"
+        how = f": run `devpilot setup --stack {stack}`" if recipe.image_folder is not None else ""
+        return False, f"the {recipe.name} recipe needs the {recipe.runtime.image} runtime, which is defined but not built or approved{how}"
     try:
         approved_image(recipe.runtime.image)
     except SandboxPolicyError:
@@ -156,6 +228,8 @@ def readiness(stack: str) -> tuple[bool, str]:
 
 
 def _filled(recipe: Recipe, args: tuple[str, ...], folder: str | None) -> tuple[str, ...]:
+    if folder is None and recipe.whole_project:  # a plan without components: the project itself is the component
+        return tuple(a.replace(SLOT, WORKSPACE_TARGET) for a in args)
     if folder is None or not FOLDER.fullmatch(folder):
         raise RecipeError(f"{recipe.name} runs in a component folder named like 'backend'; {folder!r} is not one")
     target = f"{WORKSPACE_TARGET}/{folder}"
@@ -171,7 +245,12 @@ def command_for(recipe: Recipe, folder: str | None) -> tuple[str, ...]:
 
 def recipe_spec(recipe: Recipe, folder: str | None, root: Path, settings: Settings) -> ExecSpec:
     """One component's test job: the recipe's fixed command, its runtime's image, its limits capped by the settings."""
-    return build_job(recipe.name, recipe.runtime.image, command_for(recipe, folder), root, settings, recipe.runtime.limits)
+    return _job(recipe, recipe.name, command_for(recipe, folder), root, settings)
+
+
+def _job(recipe: Recipe, command: str, argv: tuple[str, ...], root: Path, settings: Settings) -> ExecSpec:
+    r = recipe.runtime
+    return build_job(command, image_of(recipe), argv, root, settings, r.limits, tmp_mb=r.tmp_mb, tmp_exec=r.tmp_exec, open_files=r.open_files)
 
 
 def acceptance_spec(recipe: Recipe, folder: str | None, root: Path, settings: Settings) -> ExecSpec:
@@ -180,7 +259,7 @@ def acceptance_spec(recipe: Recipe, folder: str | None, root: Path, settings: Se
         raise RecipeError(f"{recipe.name} has no way to run an acceptance suite")
     command, argv = recipe.acceptance_job
     args = _filled(recipe, argv, folder) if any(SLOT in a for a in argv) else argv
-    return build_job(command, recipe.runtime.image, args, root, settings, recipe.runtime.limits)
+    return _job(recipe, command, args, root, settings)
 
 
 def dependency_problems(recipe: Recipe, files: Mapping[str, bytes], folder: str | None) -> list[str]:
@@ -239,16 +318,49 @@ def parse_vitest_json(output: str) -> TestCounts:
                       f"{data.get('numPassedTests', 0)} passed, {data.get('numFailedTests', 0)} failed")  # fmt: skip
 
 
+def parse_stages(output: str) -> tuple[TestCounts, list[dict[str, Any]]]:
+    """The stage runner's own last line. The project's output never reaches this stream, so a line it printed is not taken for it."""
+    line = next((x for x in reversed(output.splitlines()) if x.startswith(STAGE_MARKER)), None)
+    try:
+        data = json.loads(line[len(STAGE_MARKER):]) if line is not None else None
+        stages = [s for s in data["stages"] if isinstance(s, dict)]
+        tests = data["tests"]
+        if tests is None:
+            return TestCounts(readable=False), stages
+        names = {k: tuple(_test_name(str(n)) for n in tests[k]) for k in ("passed", "failed")}
+        counts = TestCounts(True, int(tests["ran"]), int(tests["failures"]), int(tests["errors"]), int(tests["skipped"]), names["passed"], names["failed"],
+                            f"{len(names['passed'])} passed, {len(names['failed'])} failed")  # fmt: skip
+        return counts, stages
+    except (ValueError, KeyError, TypeError):
+        return TestCounts(readable=False), []
+
+
+def _test_name(name: str) -> str:
+    """A Python test keeps its name without its parameters; a title such as `AC-001 adds two numbers` becomes one."""
+    plain = name.split("[", 1)[0]
+    return plain if re.fullmatch(r"\w+", plain) else title_name(name)
+
+
 def judge_recipe(recipe: Recipe, result: ExecResult) -> VerificationResult:
     """One component's run, judged by its recipe's parser. Every way of not knowing is NOT_RUN or FAILED, never PASSED."""
     tail = (result.stdout + result.stderr)[-4_000:]
     base = {"exec_status": result.status.value, "exit_code": result.exit_code, "output_tail": tail, "container": result.container, "duration_ms": result.duration_ms, "cleanup": result.cleanup}
     if result.status in (ExecStatus.UNAVAILABLE, ExecStatus.ERROR, ExecStatus.CANCELLED):
         return VerificationResult(Verdict.NOT_RUN, result.detail or f"the sandbox ended with {result.status.value}", counts=TestCounts(readable=False), criteria=(), **base)
-    counts = parse(recipe, result.stdout, result.stderr)
+    stages: list[dict[str, Any]] = []
+    if recipe.result_format == STAGES:
+        counts, stages = parse_stages(result.stdout)
+        if stages:  # the failed stage's own output, not the runner's summary line
+            broken = [s for s in stages if s.get("ok") is not True]
+            base["output_tail"] = "\n".join(f"[{s.get('name')} failed]\n{s.get('output')}" for s in broken)[-4_000:] or f"every stage passed: {', '.join(str(s.get('name')) for s in stages)}"
+    else:
+        counts = parse(recipe, result.stdout, result.stderr)
     reason = None
     if result.status not in (ExecStatus.SUCCEEDED, ExecStatus.FAILED):
         reason = result.detail or f"the tests ended with {result.status.value}"
+    elif (failed_stage := next((str(s.get("name")) for s in stages if s.get("ok") is not True and s.get("name") != "tests"), None)) is not None:
+        reason = f"the {failed_stage} stage failed, so the tests were not run"
+        counts = TestCounts(readable=False)
     elif not counts.readable:
         reason = f"the {recipe.name} output could not be read"
     elif counts.ran == 0:

@@ -74,6 +74,12 @@ def tools_called(client: TestClient, run_id: str) -> list[str]:
         return [i.tool for i in s.query(ToolInvocation).filter(ToolInvocation.run_id == run_id).order_by(ToolInvocation.seq)]
 
 
+def tools_finished(client: TestClient, run_id: str) -> list[str]:
+    """Calls with a saved result. A call is listed before it runs, so `tools_called` alone does not mean its output exists."""
+    with client.app.state.session_factory() as s:  # type: ignore[attr-defined]
+        return [i.tool for i in s.query(ToolInvocation).filter(ToolInvocation.run_id == run_id, ToolInvocation.output_json.is_not(None))]
+
+
 def test_the_run_pauses_while_waiting_and_the_signed_callback_resumes_it(tmp_path: Path) -> None:
     client, project, run = started(tmp_path, TRIGGER, with_trigger("wait_for_workflow"), with_trigger("get_workflow_result"), pause())
     try:
@@ -83,7 +89,7 @@ def test_the_run_pauses_while_waiting_and_the_signed_callback_resumes_it(tmp_pat
         assert tools_called(client, run) == ["trigger_workflow", "wait_for_workflow"]  # no GPT call is made while it waits
         answer = callback(client, project, run, trigger_id)
         assert answer == {"accepted": True, "trigger_id": trigger_id, "resumed": True}
-        wait_until(client, run, lambda _r: "get_workflow_result" in tools_called(client, run))
+        wait_until(client, run, lambda _r: "get_workflow_result" in tools_finished(client, run))
         with client.app.state.session_factory() as s:  # type: ignore[attr-defined]
             result = next(json.loads(i.output_json) for i in s.query(ToolInvocation).filter(ToolInvocation.run_id == run, ToolInvocation.tool == "get_workflow_result"))
             kinds = [e.type for e in list_events(s, run_id=run, limit=500)]

@@ -25,6 +25,14 @@ _CREDENTIAL_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"ya29\.[0-9A-Za-z\-_]{20,}"),  # Google OAuth access tokens
     re.compile(r"1//[0-9A-Za-z\-_]{20,}"),  # Google OAuth refresh tokens
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),  # PEM private keys
+    re.compile(r"(?<![A-Za-z0-9_\-])AIza[0-9A-Za-z_\-]{35}(?![A-Za-z0-9_\-])"),  # Google API keys, including Gemini's
+    re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"),  # AWS access key IDs
+    re.compile(r"(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}"),  # Hugging Face
+    re.compile(r"(?<![A-Za-z0-9])xox[abeoprs]-[A-Za-z0-9\-]{20,}"),  # Slack
+    re.compile(r"(?<![A-Za-z0-9])(?:sk|rk)_live_[A-Za-z0-9]{20,}"),  # Stripe live keys
+    re.compile(r"(?<![A-Za-z0-9])glpat-[A-Za-z0-9_\-]{20,}"),  # GitLab
+    re.compile(r"(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])"),  # npm
+    re.compile(r"(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?)://[^\s:/@'\"]+:(?!\*|\$|<|\{|password|postgres|example|changeme|secret|user|root|guest)[^\s@/'\"]{6,}@(?!localhost|127\.0\.0\.1|db\b|postgres\b|redis\b|mongo\b|mysql\b)[^\s'\"]+"),  # a remote database URL with its password
 )
 _TOKEN_PATTERNS: tuple[re.Pattern[str], ...] = (
     *_CREDENTIAL_PATTERNS,

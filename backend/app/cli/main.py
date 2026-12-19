@@ -61,8 +61,21 @@ def _parser() -> argparse.ArgumentParser:
     setup.add_argument("--web", action="store_true", help="build and self-test the website verifier (Docker; downloads about 2 GB once)")
     setup.add_argument("--github-token", action="store_true", help="store a GitHub token for reading private repositories (typed hidden)")
 
+    setup.add_argument("--gemini-key", action="store_true", help="store a Gemini API key (typed hidden) and turn tiered model routing on")
+    setup.add_argument("--routing", choices=("single", "tiered"), help="tiered: the cheapest capable model per request, OpenAI and/or Gemini; single: one OpenAI model with OpenCode")
+    setup.add_argument("--gemini-paid", action="store_true", help="your Gemini project has billing enabled: count its calls at their price, not as free")
+    setup.add_argument("--stack", action="append", metavar="STACK", help="build and self-test the Docker runtime that verifies a stack, such as python-fastapi, node-app or python-ml (repeatable; `all` for every one)")
+
     sub.add_parser("forget-key", help="delete the stored OpenAI key")
     sub.add_parser("forget-github-token", help="delete the stored GitHub token")
+
+    sub.add_parser("runs", help="list earlier builds and which of them can be resumed (free)")
+    resume = sub.add_parser("resume", help="continue a build that paused, was interrupted or reached its limit")
+    resume.add_argument("run_id", nargs="?", help="the build's ID or its first characters (default: the latest one that can be resumed)")
+    resume.add_argument("--max-usd", type=float, help="the limit for the whole build, counting what it has already spent")
+    resume.add_argument("--approve-spend", type=float, metavar="USD", help="approve the spending limit without typing it; must equal the limit exactly")
+    resume.add_argument("--output", type=Path, help="where to save the project folder and ZIP (default: ./devpilot-output)")
+    sub.add_parser("forget-gemini-key", help="delete the stored Gemini key")
 
     inspect = sub.add_parser("inspect", help="describe a GitHub repository: framework, stack, pages, components, assets (free)")
     inspect.add_argument("url", help="https://github.com/<owner>/<repository>")
@@ -110,6 +123,23 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(args, "commit", None) and getattr(args, "branch", None):
         print("Give --branch or --commit, not both.")
         return 2
+    if args.command == "setup" and (args.gemini_key or args.routing or args.gemini_paid or args.stack):
+        from app.cli.setup import setup_models
+
+        return setup_models(where, config, gemini=args.gemini_key, routing=args.routing, paid=args.gemini_paid, stacks=args.stack or [], rebuild=args.rebuild, interactive=sys.stdin.isatty())
+    if args.command == "runs":
+        from app.cli.resume import runs_command
+
+        return runs_command(where)
+    if args.command == "resume":
+        from app.cli.resume import resume_command
+
+        return resume_command(where, config, wanted=args.run_id, max_usd=args.max_usd, approve_spend=args.approve_spend, output=args.output)
+    if args.command == "forget-gemini-key":
+        from app.cli import gemini_key
+
+        print("The stored Gemini key was deleted." if gemini_key.forget(where.gemini_credentials) else "No Gemini key was stored.")
+        return 0
     if args.command == "setup" and (args.web or args.github_token):
         from app.cli.setup import setup_extras
 

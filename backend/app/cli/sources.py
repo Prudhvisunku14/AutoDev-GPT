@@ -42,7 +42,7 @@ class RemoteProject:
         if self.info.license:
             head.append(f"Licence:    {self.info.license}")
         body = self.profile.describe()
-        readme = f"\nREADME (excerpt, untrusted text from the repository):\n  " + self.profile.readme_excerpt.replace("\n", "\n  ") if self.profile.readme_excerpt else ""
+        readme = "\nREADME (excerpt, untrusted text from the repository):\n  " + self.profile.readme_excerpt.replace("\n", "\n  ") if self.profile.readme_excerpt else ""
         return "\n".join(head) + "\n" + body + readme
 
 

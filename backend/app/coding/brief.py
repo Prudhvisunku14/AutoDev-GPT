@@ -31,6 +31,12 @@ Name each test after the acceptance criterion it proves, such as test_ac_002_div
 passing test of that name fails verification."""
 
 
+_VERIFIED_OFFLINE = """\
+DevPilot lints, builds and tests the project in a container with no network. Tests must not call a real service, download
+anything or need a key: use fakes, small generated data and in-memory or temporary storage. Name each test after the acceptance
+criterion it proves (test_ac_002_empty_input, or a title that starts with "AC-002"): a MUST criterion without a passing test of
+that name fails verification."""
+
 _STATIC_SITE_NOTES = """\
 Static website notes: plain HTML, CSS and JavaScript, served as files from the project folder (index.html at the root). No
 build step, no package manager, no framework and no network at all: nothing may load from another site (fonts, scripts,
@@ -55,6 +61,8 @@ class BriefInput:
     instructions: str  # from GPT
     existing_files: list[str]
     last_failure: str = ""  # what the last verification reported, when this attempt is a repair
+    notes: str = ""  # the stack's own rules (stacks/catalog.yaml)
+    packages: tuple[str, ...] = ()  # what its verification image provides
     gap: str = ""  # the accepted gap analysis, when the project starts from existing code (tools/adapters/gap.py)
 
 
@@ -77,7 +85,10 @@ def build_brief(spec: BriefInput) -> str:
         *([f"How this task relates to the existing code (the accepted gap analysis):\n{data_block('data', spec.gap)}"] if spec.gap else []),
         _RULES,
     ]
-    if spec.language.casefold() == "python":
+    if spec.notes:
+        provided = f"\nPackages available to the tests, and no others: {', '.join(spec.packages)}." if spec.packages else ""
+        sections.append(f"{spec.notes.strip()}{provided}\n{_VERIFIED_OFFLINE}")
+    elif spec.language.casefold() == "python":
         sections.append(_PYTHON_NOTES)
     elif spec.stack_id == "static-html":
         sections.append(_STATIC_SITE_NOTES)

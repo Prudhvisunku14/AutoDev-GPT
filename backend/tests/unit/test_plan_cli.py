@@ -157,8 +157,8 @@ def test_tool_eligibility_and_blockers_are_python_s_own_decisions(tmp_path: Path
     rows = report["tool_eligibility"]
     assert [(r["task"], r["capability"], r["stack"]) for r in rows] == [(1, "code_generation", "python-cli"), (2, "test_generation", "python-cli")]
     assert all(r["verification_ready"] == readiness("python-cli")[0] and r["would_choose"] is None for r in rows)
-    assert set(rows[0]["rejected"]) == {"opencode_server", "opencode_via_n8n", "gpt_writer"} and "not implemented" not in rows[0]["rejected"]["opencode_server"]
-    assert "planned and has no implementation" in rows[0]["rejected"]["gpt_writer"]
+    assert set(rows[0]["rejected"]) == {"opencode_server", "opencode_via_n8n"} and "not implemented" not in rows[0]["rejected"]["opencode_server"]
+    assert "planned and has no implementation" in rows[0]["rejected"]["opencode_via_n8n"]
     assert any(b.startswith("no coding tool is eligible for code_generation on python-cli: opencode_server:") for b in report["blockers"])
     assert "open question from the analysis: Which weather provider to use." in report["blockers"]
     render(report, lines.append, path=tmp_path / "r.json")

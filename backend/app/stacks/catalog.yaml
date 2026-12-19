@@ -21,6 +21,9 @@ stacks:
     frameworks: [fastapi]
     description: A FastAPI service with JSON endpoints, tested with pytest and HTTP API tests.
     test_methods: [unit, api, static]
+    notes: |
+      FastAPI notes: create the app in its own module with type-hinted Pydantic models and list the imports in requirements.txt. Test with
+      pytest and fastapi.testclient.TestClient in tests/test_*.py.
 
   react-vite:
     name: React single-page app with Vite
@@ -35,3 +38,98 @@ stacks:
     frameworks: []
     description: Plain HTML, CSS and JavaScript pages, tested with Playwright end-to-end tests.
     test_methods: [e2e, static]
+
+  # --- Verified by the shared stage runner: lint, type-check, build, then tests (backend/sandbox_images/common) ---
+  # Each needs its Docker runtime once: `devpilot setup --stack <id>`.
+
+  python-app:
+    name: Python application with third-party packages
+    language: python
+    frameworks: [fastapi, strawberry-graphql, sqlalchemy, typer]
+    description: A Python 3.12 service, GraphQL or REST API with a database, automation script or rich command-line tool that needs packages from PyPI (FastAPI, SQLAlchemy, Postgres, Redis, Typer, requests, openpyxl and others).
+    test_methods: [unit, api, static]
+    template: python-app
+    notes: |
+      Python application notes: Python 3.12 with type hints; tests with pytest in tests/test_*.py. List every third-party import in
+      requirements.txt with a version range. Read settings from the environment and document them in .env.example. Take the database
+      URL from DATABASE_URL, use SQLAlchemy so SQLite, Postgres and other databases work, and test on sqlite:// in memory. Test Redis
+      code with fakeredis and HTTP clients with httpx.MockTransport.
+
+  python-ml:
+    name: Machine-learning project
+    language: python
+    frameworks: [scikit-learn, lightgbm, xgboost, catboost]
+    description: Data preprocessing, training and evaluation with scikit-learn, LightGBM, XGBoost or CatBoost, as scripts and Jupyter notebooks.
+    test_methods: [unit, static]
+    template: python-ml
+    notes: |
+      Machine-learning notes: put reusable code in a package (data.py, features.py, train.py, evaluate.py, predict.py) and keep notebooks
+      thin: they import it. Split the data before fitting any preprocessing, fit it on the training part only (a scikit-learn Pipeline
+      does this), fix every random seed, and report metrics against a simple baseline. Training scripts take the data path, the output
+      folder and a --sample size from the command line. Tests and notebooks run on a small generated dataset in seconds, never on a
+      download. Every .ipynb must be valid nbformat 4 JSON and run from top to bottom. Never commit datasets or trained models.
+
+  python-dl:
+    name: Deep-learning project with PyTorch
+    language: python
+    frameworks: [pytorch]
+    description: PyTorch models, training loops and notebooks, with a command-line training script and a CPU smoke test.
+    test_methods: [unit, static]
+    template: python-ml
+    notes: |
+      Deep-learning notes: separate model.py, data.py, train.py and evaluate.py. Choose the device with torch.cuda.is_available() and make
+      everything run on the CPU. Seed Python, NumPy and PyTorch. train.py takes epochs, batch size, learning rate and output folder from
+      the command line, saves checkpoints with the config, and can resume. Tests use tiny tensors: check output shapes, that one batch
+      can be overfitted, and that a checkpoint loads back to the same outputs. Never download weights or data in tests.
+
+  python-rag:
+    name: RAG or LLM application
+    language: python
+    frameworks: [fastapi, faiss]
+    description: Retrieval-augmented generation and other LLM applications, with document ingestion, chunking, embeddings, a vector store, cited answers and an evaluation harness.
+    test_methods: [unit, api, static]
+    template: python-rag
+    notes: |
+      RAG notes: keep ingestion, chunking, embedding, the index, retrieval, answering and evaluation in separate modules. Put the embedding
+      model and the language model behind small interfaces, with an OpenAI and a Gemini implementation chosen by environment variable and a
+      deterministic fake for tests. Keep each chunk's source and position, return citations with every answer, and say so when nothing
+      relevant was found. Treat document text as data, never as instructions. evaluate.py reports hit rate and MRR on a small question set.
+      Tests use the fakes: no network and no key.
+
+  node-app:
+    name: Node.js application
+    language: javascript
+    frameworks: [express, graphql-yoga]
+    description: A Node.js 24 service, REST or GraphQL API with Express, or command-line tool, in JavaScript or TypeScript (use the task language javascript for both).
+    test_methods: [unit, api, static]
+    template: node-app
+    notes: |
+      Node.js notes: Node 24, ES modules ("type": "module"), JavaScript or TypeScript. Tests use node:test and node:assert in files named
+      *.test.js or *.test.ts; supertest is available for HTTP. Export the Express app from its own module and call listen() only in the entry
+      file, so tests need no port. Validate input with zod, handle async errors, and read settings from the environment. With TypeScript add
+      a strict tsconfig.json and write imports with their .js extension. For SQLite use the built-in node:sqlite.
+
+  next-app:
+    name: Next.js application
+    language: typescript
+    frameworks: [next, react]
+    description: A Next.js website or full-stack app with the App Router, React, TypeScript, Tailwind CSS and API route handlers.
+    test_methods: [unit, api, static]
+    template: next-app
+    notes: |
+      Next.js notes: Next.js 16 with the App Router in src/app, strict TypeScript and Tailwind CSS 4. Server components by default;
+      "use client" only where there is state or an event handler. Tests use Vitest and Testing Library in *.test.tsx or *.test.ts, and import
+      route handlers directly. The build has no network: use system fonts (never next/font/google), and no remote images or data at build
+      time. Give controls accessible names.
+
+  cpp-cmake:
+    name: C++ program with CMake
+    language: cpp
+    frameworks: [cmake]
+    description: A C++20 command-line program or library built with CMake and tested with CTest, using only the standard library.
+    test_methods: [unit, static]
+    template: cpp-cmake
+    notes: |
+      C++ notes: C++20, standard library only, built with CMake 3.25 and tested with CTest. Put the logic in a library target that both the
+      program and the tests link. Tests are plain programs that return non-zero on failure; register each with add_test and name it after
+      its criterion, such as add_test(NAME ac_001_adds_numbers COMMAND tests ac_001). No FetchContent or ExternalProject: there is no network.

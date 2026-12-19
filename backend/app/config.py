@@ -59,6 +59,17 @@ class Settings(BaseSettings):
     openai_price_input_per_mtok: float | None = Field(default=None, ge=0)
     openai_price_output_per_mtok: float | None = Field(default=None, ge=0)
 
+    # --- Model routing (app/llm/) ------------------------------------------
+    # single: every request goes to OPENAI_MODEL. tiered: each request goes to the cheapest tier in MODELS_FILE that does it
+    # well, on whichever provider has a key, and falls back to another model on a rate limit or an outage.
+    llm_routing: Literal["single", "tiered"] = "single"
+    models_file: Path = Path("config/models.yaml")
+    # Count models marked free_tier in MODELS_FILE as $0. Set it to false if your Gemini project has billing enabled.
+    gemini_free_tier: bool = True
+    # How often a request that met a network error, a timeout or a 5xx is sent again before the run pauses. Each failed call
+    # counts at its worst case, so retrying can never pass the spending limit.
+    llm_transient_retries: int = Field(default=2, ge=0, le=5)
+
     # --- Run limits (enforced in code, never by prompts) ------------------
     max_turns: int = Field(default=60, gt=0)
     max_tool_calls: int = Field(default=100, gt=0)
@@ -91,6 +102,14 @@ class Settings(BaseSettings):
     sandbox_timeout_seconds: float = Field(default=300.0, gt=0, le=3600)
     # Per stream. Output beyond this is dropped and marked truncated; a flood kills the container.
     sandbox_max_output_bytes: int = Field(default=65_536, ge=1_024, le=4_194_304)
+
+    # --- Coding engine ------------------------------------------------------
+    # writer: a routed model writes the files (app/coding/model_writer.py; needs LLM_ROUTING=tiered, works with a Gemini key
+    # alone). opencode: the OpenCode agent in its container (OpenAI only). auto: both when both are ready, and the selector
+    # chooses; a task one of them failed goes to the other.
+    coding_engine: Literal["auto", "writer", "opencode"] = "auto"
+    writer_max_rounds: int = Field(default=4, ge=1, le=10)  # model requests per coding attempt
+    writer_context_chars: int = Field(default=48_000, ge=4_000, le=400_000)  # of the project's files, per request
 
     # --- OpenCode coding engine (Phase 4; SECURITY T3, T4) -----------------
     # Off by default: IMPLEMENTING is orchestrated only when the OpenCode container is running.
@@ -215,6 +234,7 @@ class Settings(BaseSettings):
     # --- Credentials used by later phases ---------------------------------
     # Declared here only so the redactor knows their values. Phase 1 never uses them.
     openai_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
     opencode_server_password: SecretStr | None = None
     n8n_api_key: SecretStr | None = None
     n8n_webhook_secret: SecretStr | None = None
@@ -225,6 +245,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "openai_api_key",
+        "gemini_api_key",
         "opencode_server_password",
         "n8n_api_key",
         "n8n_webhook_secret",
@@ -302,6 +323,7 @@ class Settings(BaseSettings):
         self.workspaces_dir = _from_repo_root(self.workspaces_dir)
         self.egress_allowlist_file = _from_repo_root(self.egress_allowlist_file)
         self.n8n_workflows_file = _from_repo_root(self.n8n_workflows_file)
+        self.models_file = _from_repo_root(self.models_file)
         self.tool_catalog_file = _from_repo_root(self.tool_catalog_file)
         self.credentials_dir = _from_repo_root(self.credentials_dir)
         self.rag_index_dir = _from_repo_root(self.rag_index_dir)
@@ -321,7 +343,8 @@ class Settings(BaseSettings):
 
     @property
     def cost_known(self) -> bool:
-        return self.openai_price_input_per_mtok is not None and self.openai_price_output_per_mtok is not None
+        """Whether a spending limit can be enforced. With tiered routing every model's price comes from MODELS_FILE."""
+        return self.llm_routing == "tiered" or self.openai_price_input_per_mtok is not None and self.openai_price_output_per_mtok is not None
 
     @property
     def recovery_attempt_timeout_ceiling(self) -> float:

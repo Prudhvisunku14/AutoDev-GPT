@@ -31,7 +31,7 @@ def run_tree(files: dict[str, bytes]) -> dict[str, Any]:
         for rel, data in files.items():
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_bytes(data)
-        done = subprocess.run([sys.executable, *COMMAND.argv[1:]], cwd=root, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        done = subprocess.run([sys.executable, *COMMAND.argv[1:]], cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, stdin=subprocess.DEVNULL)
 
         def tidy(text: str) -> str:
             return text.replace(str(root) + "\\", "/workspace/").replace(str(root) + "/", "/workspace/")

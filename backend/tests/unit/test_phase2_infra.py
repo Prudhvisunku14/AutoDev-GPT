@@ -67,7 +67,7 @@ def test_init_db_is_idempotent(engine: Engine) -> None:
 
 def test_default_catalog_loads() -> None:
     catalog = StackCatalog.load()
-    assert catalog.ids == ["python-cli", "python-fastapi", "react-vite", "static-html"]
+    assert catalog.ids == ["cpp-cmake", "next-app", "node-app", "python-app", "python-cli", "python-dl", "python-fastapi", "python-ml", "python-rag", "react-vite", "static-html"]
     assert catalog.get("python-fastapi").test_methods == ("unit", "api", "static")  # type: ignore[union-attr]
     assert "python-cli:" in catalog.describe()
 

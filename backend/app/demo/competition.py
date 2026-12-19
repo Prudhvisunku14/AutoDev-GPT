@@ -39,7 +39,7 @@ from app.demo import mvp
 from app.demo.fixtures import ACCEPTANCE_SUITE, LENIENT_CALCULATOR, LENIENT_TESTS, SEED
 from app.main import create_app
 from app.orchestrator.fake_llm import FakeLLM, Step, call
-from app.orchestrator.llm_client import LLMClient, LLMRequest, LLMResponse
+from app.orchestrator.llm_client import LLMRequest, LLMResponse
 from app.sandbox.replay import ReplaySandbox
 from app.selection.catalog import CODING_CAPABILITIES, OPENCODE_NAME, SIMULATED_PROFILE, build_selector, opencode_profile
 from app.selection.model import SelectionContext
