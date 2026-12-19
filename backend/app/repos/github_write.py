@@ -4,7 +4,8 @@ Every call goes to api.github.com through the `github` egress entry, with the pe
 header. The writes are additive by construction:
 - a pull request's commit goes on a **new branch** made from the base branch's current head, whose tree starts from the base
   tree, so files the commit does not name are kept as they are; the default branch itself is never written;
-- an existing branch is never moved or force-updated: a name that is taken is refused;
+- an existing branch is never moved or force-updated: a name that is taken is refused. The one exception is asked for by name:
+  `commit_to_default` adds one commit to the default branch, as a fast-forward, and gives up if the branch moved meanwhile;
 - a new repository gets its first commit on its own default branch.
 Nothing here decides *whether* to write: the PolicyEngine holds every call for a person's approval (GIT_PUSH).
 **Tested only with an in-process transport; never run against GitHub here.**
@@ -159,6 +160,34 @@ class GitHubWriter:
         commit = self._commit(full_name, parent, files, message)
         self._call("PATCH", f"/repos/{full_name}/git/refs/heads/{quote(branch, safe='/')}", {"sha": commit, "force": False})  # a fast-forward from the initial commit
         return Published(full_name, branch, commit, len(files), None, str(repo.get("html_url") or f"https://github.com/{full_name}"))
+
+
+    def commit_to_default(self, full_name: str, *, files: dict[str, bytes], message: str) -> Published:
+        """One commit on the repository's own default branch. Files it does not name are kept, and it is never forced: if someone
+        pushed in between, GitHub refuses it and nothing changes."""
+        repo = self.checked_repository(full_name)
+        branch = check_ref(str(repo.get("default_branch") or "main"))
+        commit = self._commit(full_name, self._head(full_name, branch), files, message)
+        try:
+            self._call("PATCH", f"/repos/{full_name}/git/refs/heads/{quote(branch, safe='/')}", {"sha": commit, "force": False})
+        except GitHubWriteError as exc:
+            if exc.kind in ("invalid", "conflict"):
+                raise GitHubWriteError("conflict", f"{branch} moved or is protected, so nothing was changed. Try again, or publish as a pull request") from exc
+            raise
+        return Published(full_name, branch, commit, len(files), None, str(repo.get("html_url") or f"https://github.com/{full_name}"))
+
+    def create_empty_repository(self, full_name: str, *, private: bool, description: str) -> str:
+        """A repository with nothing in it, for a git push to fill. The owner must be this account or an organisation it may use."""
+        owner, _, name = full_name.partition("/")
+        check_repo_name(name)
+        path = "/user/repos" if self.login().lower() == owner.lower() else f"/orgs/{quote(owner, safe='')}/repos"
+        created = self._call("POST", path, {"name": name, "private": private, "description": description[:300], "auto_init": False})
+        return str(created.get("full_name") or full_name)
+
+    def pull_request_for(self, full_name: str, *, branch: str, title: str, body: str) -> str:
+        """A pull request for a branch that was already pushed."""
+        base = check_ref(str(self.checked_repository(full_name).get("default_branch") or "main"))
+        return str(self._call("POST", f"/repos/{full_name}/pulls", {"title": title[:200], "head": check_ref(branch), "base": base, "body": body}).get("html_url") or "")
 
 
 def describe_files(files: dict[str, bytes]) -> list[dict[str, object]]:

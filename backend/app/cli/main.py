@@ -21,11 +21,17 @@ examples:
   devpilot verify-site https://github.com/<owner>/<repo>  build and check an existing website in Docker; free
   devpilot setup --web                             one-time: build and self-test the website verifier
   devpilot setup --github-token                    store a GitHub token for private repositories (typed hidden)
+  devpilot setup --gemini-key                      use Gemini (free tier included) and tiered model routing; no OpenCode needed
+  devpilot setup --stack python-ml --stack next-app     one-time: enable more kinds of application (`--stack all` for every one)
+  devpilot runs                                    earlier builds, and which can be resumed
+  devpilot resume                                  continue the latest build that paused, crashed or reached its limit
+  devpilot publish --repo you/app                  push the latest verified build to its main branch (--pr for a pull request)
 
-A build spends your own OpenAI credit, never more than the limit you approve. Builds are accepted only for stacks DevPilot can
-verify: Python command-line applications, and static websites (HTML, CSS, JavaScript) once `setup --web` has self-tested the
-browser verifier. Either can start from your GitHub repository. A static website passes only if independent browser checks,
-written from your request before any code exists, pass in a real browser. React, FastAPI and full-stack builds are declined.
+A build spends your own credit, never more than the limit you approve. A kind of application is accepted only once this computer
+can verify it: Python command-line applications always; websites and React apps after `setup --web` has self-tested the browser
+verifier; and Python services, machine learning, deep learning, RAG, Node.js, Next.js and C++ after `setup --stack <stack>` has
+built and self-tested that stack's Docker runtime. A website passes only if independent browser checks, written from your request
+before any code exists, pass in a real browser.
 """
 
 
@@ -75,6 +81,16 @@ def _parser() -> argparse.ArgumentParser:
     resume.add_argument("--max-usd", type=float, help="the limit for the whole build, counting what it has already spent")
     resume.add_argument("--approve-spend", type=float, metavar="USD", help="approve the spending limit without typing it; must equal the limit exactly")
     resume.add_argument("--output", type=Path, help="where to save the project folder and ZIP (default: ./devpilot-output)")
+    publish = sub.add_parser("publish", help="push a finished, verified build to GitHub (asks before anything is sent)")
+    publish.add_argument("run_id", nargs="?", help="the build's ID or its first characters (default: the latest finished one)")
+    publish.add_argument("--repo", required=True, help="owner/name, https://github.com/owner/name or git@github.com:owner/name.git (SSH)")
+    publish.add_argument("--pr", action="store_true", help="push to a new branch and open a pull request, instead of the main branch")
+    publish.add_argument("--branch", help="with --pr: the new branch's name (default: devpilot/<project>-<id>)")
+    publish.add_argument("--create", action="store_true", help="create the repository first (private unless --public)")
+    publish.add_argument("--public", action="store_true", help="with --create: make it public")
+    publish.add_argument("--message", help="the commit message (default: written by the cheapest model, or made from the project's name)")
+    publish.add_argument("--no-ai-message", action="store_true", help="do not ask a model for the commit message")
+    publish.add_argument("--yes", action="store_true", help="push without asking again")
     sub.add_parser("forget-gemini-key", help="delete the stored Gemini key")
 
     inspect = sub.add_parser("inspect", help="describe a GitHub repository: framework, stack, pages, components, assets (free)")
@@ -127,6 +143,14 @@ def main(argv: list[str] | None = None) -> int:
         from app.cli.setup import setup_models
 
         return setup_models(where, config, gemini=args.gemini_key, routing=args.routing, paid=args.gemini_paid, stacks=args.stack or [], rebuild=args.rebuild, interactive=sys.stdin.isatty())
+    if args.command == "publish":
+        from app.cli.publish import publish_command
+
+        if (args.branch and not args.pr) or (args.public and not args.create):
+            print("--branch goes with --pr, and --public with --create.")
+            return 2
+        return publish_command(where, config, wanted=args.run_id, repo=args.repo, pull_request=args.pr, branch=args.branch, create=args.create, public=args.public, message=args.message,
+                               assume_yes=args.yes, ai_message=not args.no_ai_message)  # fmt: skip
     if args.command == "runs":
         from app.cli.resume import runs_command
 

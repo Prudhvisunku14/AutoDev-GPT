@@ -92,11 +92,16 @@ def run_checks(
     if daemon:
         sandbox = runtime.docker(["image", "inspect", "python:3.12-alpine", "--format", "{{.Id}}"], run=run, timeout=30)
         add("Sandbox image python:3.12-alpine", sandbox.returncode == 0, "" if sandbox.returncode == 0 else "not present", "run setup.cmd: it pulls the image")
-        image_id, why = runtime.load_approval(paths, run=run)
-        add("OpenCode runtime image audited and approved", image_id is not None, (image_id or "")[:19] if image_id else (why or ""), "run setup.cmd: it builds the image, audits its contents and approves it")
-    else:
+        if not config.tiered:
+            image_id, why = runtime.load_approval(paths, run=run)
+            add("OpenCode runtime image audited and approved", image_id is not None, (image_id or "")[:19] if image_id else (why or ""), "run setup.cmd: it builds the image, audits its contents and approves it")
+    elif not config.tiered:
         add("OpenCode runtime image audited and approved", False, "cannot be checked while Docker is not running", "start Docker Desktop first")
 
+    if config.tiered:
+        _tiered_checks(paths, config, add, daemon=daemon, run=run)
+        _machine_checks(paths, add, daemon=daemon, run=run, free_gb=free_gb, on_mains=on_mains)
+        return checks
     problem = runtime.opencode_ok(paths)
     add("OpenCode binary verified", problem is None, problem or f"{runtime.CONTRACT_VERSION}, hash matches the pinned release", "run setup.cmd: it downloads and verifies OpenCode")
 
@@ -128,7 +133,37 @@ def run_checks(
     except Exception as exc:  # noqa: BLE001 - a settings error is a finding, not a crash
         add("Coding engine configuration", False, f"{type(exc).__name__}: {str(exc)[:200]}", "run setup.cmd")
 
-    # Leftovers, disk, power, port.
+    _machine_checks(paths, add, daemon=daemon, run=run, free_gb=free_gb, on_mains=on_mains)
+    add(f"Port {OPENCODE_PORT} free", port_free(OPENCODE_PORT), "", f"close the program using port {OPENCODE_PORT} (the local OpenCode filter needs it)")
+    return checks
+
+
+def _tiered_checks(paths: Paths, config: UserConfig, add: Callable[..., None], *, daemon: bool, run: runtime.Runner) -> None:
+    """What a build with tiered routing needs instead of OpenCode: a key for either provider, and the model list with its prices."""
+    from app.cli import gemini_key, stackruntime
+    from app.cli.tiered import describe_models, tiered_settings
+
+    openai_from, gemini_from = credentials.source(paths.credentials), gemini_key.source(paths.gemini_credentials)
+    found = ", ".join(f"{name} from {where}" for name, where in (("OpenAI", openai_from), ("Gemini", gemini_from)) if where)
+    add("A model provider key", bool(found), found or "neither OpenAI nor Gemini has one", "run `devpilot setup --gemini-key`, or set GEMINI_API_KEY or OPENAI_API_KEY")
+    if found and not (openai_from and gemini_from):
+        add("A second provider to fall back to", False, "only one provider has a key, so a rate limit there makes a build wait or pause", "add the other provider's key", warn=True)
+    try:
+        settings = tiered_settings(paths, config, cap_usd=config.run_cap_usd)
+        models = describe_models(settings)
+        egress = EgressPolicy.from_file(settings.egress_allowlist_file)
+        add("Models and prices", bool(models) or not found, f"config/models.yaml:\n{models}" if models else "", "restore config/models.yaml from the repository")
+        add("Network policy (OpenAI and Gemini only)", all(egress.check("backend", f"https://{h}/").allowed for h in ("api.openai.com", "generativelanguage.googleapis.com")), "", "restore config/egress_allowlist.yaml from the repository")
+    except Exception as exc:  # noqa: BLE001 - a settings error is a finding, not a crash
+        add("Models and prices", False, f"{type(exc).__name__}: {str(exc)[:200]}", "restore config/models.yaml from the repository")
+    add("Spending cap", True, f"${config.run_cap_usd:.2f} per build, enforced before every request")
+    if daemon:
+        ready = stackruntime.load_approvals(paths, run=run)
+        add("Stack runtimes", bool(ready), f"python-cli, {', '.join(ready)}" if ready else "only python-cli can be built", "run `devpilot setup --stack <stack>`, such as python-app, node-app or python-ml", warn=True)
+
+
+def _machine_checks(paths: Paths, add: Callable[..., None], *, daemon: bool, run: runtime.Runner, free_gb: Callable[[Path], float], on_mains: Callable[[], bool | None]) -> None:
+    """Leftovers, disk and power."""
     if daemon:
         names: list[str] = []
         for label in ("devpilot.opencode", "devpilot.edge", "devpilot.sandbox"):
@@ -142,8 +177,6 @@ def run_checks(
     add("Disk space", gb >= MIN_FREE_GB, f"{gb:.1f} GB free where DevPilot keeps its files", f"free space on that drive, or set DEVPILOT_HOME to a roomier one (now {paths.home})")
     power = on_mains()
     add("Mains power", power is not False, "on battery" if power is False else "", "plug the laptop in: a sleeping laptop freezes a build", warn=True)
-    add(f"Port {OPENCODE_PORT} free", port_free(OPENCODE_PORT), "", f"close the program using port {OPENCODE_PORT} (the local OpenCode filter needs it)")
-    return checks
 
 
 def render(checks: list[Check]) -> str:

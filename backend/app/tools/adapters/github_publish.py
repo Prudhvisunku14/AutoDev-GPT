@@ -4,7 +4,9 @@ approves every call, after seeing the repository, the branch and every file (SEC
 Code governs what can be published, whatever GPT asks:
 - only after a passed verification, and only the tree that passed: the disposable copy's digest must equal the verified one;
 - a pull request carries only the files the run added or changed against the copy it started from (an imported repository),
-  on a new branch; deletions are listed but never pushed, and the default branch is never written;
+  on a new branch; deletions are listed but never pushed;
+- the default branch of an existing repository is written only in the mode `default_branch`, which the approval names, as one
+  commit that never forces;
 - a new repository gets the whole verified project, with the imported licence and notices when code was reused;
 - the same packaging rules as the ZIP: excluded names stay out, and a source file holding a credential stops the publish.
 """
@@ -24,6 +26,8 @@ from app.coding.candidate import CandidateWorkspaces
 from app.core.egress import EgressPolicy
 from app.core.redaction import Redactor
 from app.db.models import Project, Run, RunState
+from app.llm.commit_message import semantic
+from app.repos import push_guard
 from app.repos.github_oauth import GitHubConnection
 from app.repos.github_write import GitHubWriteError, GitHubWriter, Published, check_repo_name, describe_files
 from app.repos.github_url import check_ref
@@ -41,18 +45,23 @@ _SLUG = re.compile(r"[^a-z0-9]+")
 
 
 class PublishArgs(ToolArgs):
-    mode: Literal["pull_request", "new_repository"] = Field(description="pull_request: the run's changes to an existing repository; new_repository: the whole project")
-    repository: FullName | None = Field(description="owner/name of the repository for a pull request; null for a new repository")
+    mode: Literal["pull_request", "new_repository", "default_branch"] = Field(
+        description="new_repository: the whole project on the main branch of a new repository; default_branch: one commit on an existing repository's main branch, when the user asked for that; "
+        "pull_request: the run's changes on a new branch of an existing repository, the safe choice when the user did not say"
+    )
+    repository: FullName | None = Field(description="owner/name of the existing repository; null for a new repository")
     new_repository_name: RepoName | None = Field(description="The new repository's name; null for a pull request")
     private: bool | None = Field(description="New repository only: true for private (the safe default); null for a pull request")
     branch: Branch | None = Field(description="Pull request only: the new branch to create; null for devpilot/<project>")
-    title: Title = Field(description="The pull request title, or the new repository's description")
+    title: Title = Field(description="What changed, as a Conventional Commits header such as `feat: add invoice export`; also the pull request title")
     body: Body = Field(description="What changed and how it was verified")
 
     @model_validator(mode="after")
     def _one_target(self) -> PublishArgs:
         if self.mode == "pull_request" and (self.repository is None or self.new_repository_name is not None):
             raise ValueError("a pull request names repository and no new_repository_name")
+        if self.mode == "default_branch" and (self.repository is None or self.new_repository_name is not None or self.branch is not None):
+            raise ValueError("default_branch names repository, and neither a branch nor a new_repository_name")
         if self.mode == "new_repository" and (self.new_repository_name is None or self.repository is not None):
             raise ValueError("a new repository names new_repository_name and no repository")
         return self
@@ -85,7 +94,7 @@ def _files(runtime: PublishRuntime, run_id: str, mode: str) -> tuple[dict[str, b
     """The files to publish, their exclusions, and the deletions that are not pushed. Refuses as the ZIP would."""
     root = runtime.candidates.path(run_id)
     deleted: list[str] = []
-    if mode == "pull_request":
+    if mode != "new_repository":
         changes = runtime.candidates.changes(run_id)
         paths = [c.path for c in changes if c.kind in ("added", "modified")]
         deleted = [c.path for c in changes if c.kind == "deleted"]
@@ -97,7 +106,12 @@ def _files(runtime: PublishRuntime, run_id: str, mode: str) -> tuple[dict[str, b
         raise ToolError(ErrorClass.POLICY_REFUSED, f"nothing was published: {reason}")
     if not data:
         raise ToolError(ErrorClass.POLICY_REFUSED, "nothing was published: the run changed no file that may be published")
-    return data, [f"{item.path}: {item.reason}" for item in selection.excluded], deleted
+    checked = push_guard.check(data, runtime.redactor)  # the same last look as a git push: datasets, models, programs, size
+    if checked.blocked:
+        raise ToolError(ErrorClass.POLICY_REFUSED, "nothing was published: " + "; ".join(checked.blocked[:5]))
+    if mode == "new_repository" or ".gitignore" in checked.files:  # an existing repository keeps its own unless the run changed it
+        checked.files[".gitignore"] = push_guard.with_ignores(checked.files.get(".gitignore", b"").decode("utf-8", errors="replace")).encode("utf-8")
+    return checked.files, [*(f"{item.path}: {item.reason}" for item in selection.excluded), *(f"{path}: {why}" for path, why in checked.left_out)], deleted
 
 
 def _verified(runtime: PublishRuntime, ctx: ToolContext) -> None:
@@ -134,7 +148,7 @@ def _begin(runtime: PublishRuntime, ctx: ToolContext, args: PublishArgs) -> _Pla
     ctx.events.record(ctx.session, project_id=ctx.project.id, run_id=ctx.run.id, type="github.publish_started",
                       payload={"mode": args.mode, "repository": args.repository or args.new_repository_name, "branch": branch, "files": len(files),
                                "excluded": excluded[:20], "deletions_not_pushed": deleted[:50]})  # fmt: skip
-    return _Plan(runtime, args, token, files, branch, f"{args.title}\n\nVerified by DevPilot AI (run {ctx.run.id}).")
+    return _Plan(runtime, args, token, files, branch, f"{semantic(args.title)}\n\n{args.body}\n\nVerified by DevPilot AI (run {ctx.run.id}).")
 
 
 def _run(plan: _Plan, _cancel: threading.Event | None, _progress: Progress) -> Published:
@@ -143,6 +157,9 @@ def _run(plan: _Plan, _cancel: threading.Event | None, _progress: Progress) -> P
         if plan.args.mode == "pull_request":
             assert plan.args.repository is not None and plan.branch is not None
             return writer.open_pull_request(plan.args.repository, files=plan.files, branch=plan.branch, base=None, title=plan.args.title, body=plan.args.body, message=plan.message)
+        if plan.args.mode == "default_branch":
+            assert plan.args.repository is not None
+            return writer.commit_to_default(plan.args.repository, files=plan.files, message=plan.message)
         return writer.create_repository(str(plan.args.new_repository_name), private=plan.args.private is not False, description=plan.args.title, files=plan.files, message=plan.message)
     except GitHubWriteError as exc:
         error = ErrorClass.POLICY_REFUSED if exc.kind in ("unauthorized", "forbidden", "conflict", "invalid") else ErrorClass.TOOL_ERROR
@@ -159,8 +176,8 @@ def _details(runtime: PublishRuntime, session: Any, run: Run, project: Project, 
     """What the person sees before approving. It reads only the local copy; nothing is fetched."""
     status = runtime.connection.status()
     details: dict[str, Any] = {"mode": args.mode, "github_account": status.get("login"), "connected": status.get("connected"),
-                               "target": args.repository if args.mode == "pull_request" else f"new {'public' if args.private is False else 'private'} repository {args.new_repository_name}",
-                               "branch": (args.branch or _default_branch(project, run)) if args.mode == "pull_request" else "the new repository's default branch",
+                               "target": args.repository if args.mode != "new_repository" else f"new {'public' if args.private is False else 'private'} repository {args.new_repository_name}",
+                               "branch": (args.branch or _default_branch(project, run)) if args.mode == "pull_request" else "THE DEFAULT BRANCH (usually main), directly and without a review" if args.mode == "default_branch" else "the new repository's default branch",
                                "title": args.title}  # fmt: skip
     try:
         if not runtime.candidates.exists(run.id):
@@ -176,8 +193,8 @@ def register_publish_tool(registry: ToolRegistry, runtime: PublishRuntime) -> No
     registry.register(
         ToolSpec(
             name="publish_repository_changes",
-            description="After a passed verification, publish the verified project to GitHub: the run's changes as a pull request on a new branch "
-            "of an existing repository, or the whole project as a new repository. Needs the person's GitHub connection and approval.",
+            description="After a passed verification, publish the verified project to GitHub: the whole project as a new repository, or the run's changes to an "
+            "existing one, as a pull request on a new branch or, if the user asked for it, directly on its main branch. Needs the person's GitHub connection and approval.",
             args_model=PublishArgs,
             risk=RiskLevel.GIT_PUSH,
             states=frozenset({RunState.DOCUMENTING}),

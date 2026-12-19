@@ -348,12 +348,13 @@ def test_publishing_waits_for_approval_and_sends_exactly_the_verified_files(tmp_
     assert rig.advance().state is RunState.AWAITING_APPROVAL
     approval = rig.h.pending_approval(rig.run_id)
     details = json.loads(approval.details_json)
-    assert approval.risk == "GIT_PUSH" and [f["path"] for f in details["files"]] == ["README.md", "calculator.py", "test_calculator.py"]
+    assert approval.risk == "GIT_PUSH" and [f["path"] for f in details["files"]] == [".gitignore", "README.md", "calculator.py", "test_calculator.py"]
     assert fake.requests == []  # nothing is sent before the person approves
     rig.h.decide(approval.id, "approve")
     rig.advance()
     result = rig.output("publish_repository_changes")["data"]
-    assert result["repository"] == "octo-person/calculator" and result["files"] == 3
+    assert result["repository"] == "octo-person/calculator" and result["files"] == 4
+    assert b".env\n" in fake.files_at("octo-person/calculator", "main")[".gitignore"]  # the one file DevPilot adds to a new repository
     assert fake.files_at("octo-person/calculator", "main")["calculator.py"].decode() == (rig.candidates.path(rig.run_id) / "calculator.py").read_text()
     assert "github.published" in rig.h.event_types(rig.run_id)
 
@@ -406,10 +407,48 @@ def test_a_pull_request_carries_only_the_runs_changes(tmp_path: Path) -> None:
     assert set(files) == {"README.md", "OTHER.md", "calculator.py", "test_calculator.py"} and files["OTHER.md"] == b"untouched upstream"
 
 
+TO_MAIN = {"mode": "default_branch", "repository": "octo-person/calc", "new_repository_name": None, "private": None, "branch": None, "title": "Add a calculator", "body": "Verified."}
+
+
+def test_pushing_straight_to_main_says_so_and_keeps_everything_else(tmp_path: Path) -> None:
+    fake = FakeGitHub()
+    fake.add_repo("octo-person/calc", {"OTHER.md": "untouched upstream"})
+    rig = publish_rig(tmp_path, fake)
+    before = fake.repos["octo-person/calc"].branches["main"]
+    rig.llm.extend(call("publish_repository_changes", TO_MAIN), pause())
+    rig.advance()
+    approval = rig.h.pending_approval(rig.run_id)
+    assert "DEFAULT BRANCH" in json.loads(approval.details_json)["branch"] and fake.requests == []
+    rig.h.decide(approval.id, "approve")
+    rig.advance()
+    head = fake.repos["octo-person/calc"].branches["main"]
+    assert set(fake.files_at("octo-person/calc", "main")) == {"OTHER.md", "calculator.py", "test_calculator.py"} and fake.commits[head]["parents"] == [before]
+    assert fake.commits[head]["message"].startswith("feat: add a calculator\n\nVerified.\n\nVerified by DevPilot AI (run ")
+
+
+def test_main_is_not_changed_when_it_moved_during_the_push(tmp_path: Path) -> None:
+    fake = FakeGitHub()
+    fake.add_repo("octo-person/calc", {"a": "1"})
+    writer = GitHubWriter(EGRESS, TOKEN, client=fake.client())
+    real = writer._commit
+
+    def slow(*args: Any, **kw: Any) -> str:
+        mine = real(*args, **kw)
+        fake.repos["octo-person/calc"].branches["main"] = real("octo-person/calc", fake.repos["octo-person/calc"].branches["main"], {"theirs": b"x"}, "in between")
+        return mine
+
+    writer._commit = slow  # type: ignore[method-assign]
+    with pytest.raises(GitHubWriteError, match="moved or is protected"):
+        writer.commit_to_default("octo-person/calc", files={"mine": b"1"}, message="m")
+    assert set(fake.files_at("octo-person/calc", "main")) == {"a", "theirs"}
+
+
 @pytest.mark.parametrize(
     "bad",
     [
         {**NEW_REPO, "repository": "acme/x"},
+        {**TO_MAIN, "branch": "x"},
+        {**TO_MAIN, "repository": None},
         {**NEW_REPO, "new_repository_name": None},
         {**NEW_REPO, "mode": "pull_request"},
     ],
